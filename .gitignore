@@ -79,6 +79,11 @@ data/*.rules
 data/*.jsonl
 *.zip
 *.tar.gz
+*.tar.bz2
+*.pcap
+*.pcapng
+*.pcap.gz
+*.npz
 
 # Models & Weights
 models/*.pt
