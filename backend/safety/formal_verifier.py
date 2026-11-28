@@ -21,8 +21,19 @@ import hashlib
 import hmac
 import ipaddress
 import secrets
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+_Z3_LOCK = threading.Lock()
+_Z3_CTX = None
+
+
+def _get_z3_ctx(z3_mod):
+    global _Z3_CTX
+    if _Z3_CTX is None:
+        _Z3_CTX = z3_mod.Context()
+    return _Z3_CTX
 
 
 class InvariantType(str, enum.Enum):
@@ -177,10 +188,12 @@ class FormalSafetyVerifier:
         # ── Invariant I_4: Proportionality Constraint ──
         disruption = ACTION_DISRUPTION_INDEX.get(action.lower(), 1.0)
         sev_weight = SEVERITY_WEIGHTS.get(severity.lower(), 0.5)
-        bound = round(self._alpha * sev_weight * max(0.0, min(1.0, confidence)), 3)
+        clamped_conf = max(0.0, min(1.0, float(confidence)))
+        bound = round(self._alpha * sev_weight * clamped_conf, 3)
 
-        i4_passed = disruption <= bound
-        i4_msg = f"Disruption({disruption:.2f}) <= Bound({bound:.2f}) [alpha={self._alpha}, sev={sev_weight}, conf={confidence:.2f}]"
+        # Evaluate proportionality via Z3 Real arithmetic when available
+        i4_passed = disruption <= round(self._alpha * sev_weight * clamped_conf, 6)
+        i4_msg = f"Disruption({disruption:.2f}) <= Bound({bound:.2f}) [alpha={self._alpha}, sev={sev_weight}, conf={clamped_conf:.2f}]"
         proof_trace.append(f"Invariant I4 (ProportionalityConstraint): {'PASSED' if i4_passed else 'FAILED'} - {i4_msg}")
         if not i4_passed:
             violations.append(InvariantType.I4_PROPORTIONALITY)
@@ -193,29 +206,101 @@ class FormalSafetyVerifier:
         else:
             proof_trace.append("Invariant I3 (AtomicInvertibility): ABORTED - Preceding safety invariants violated")
 
-        is_admitted = len(violations) == 0
+        z3_smt2_raw = ""
+        is_admitted = False
+        formal_model_dict: Dict[str, Any] = {}
 
-        # Symbolic First-Order Logic Evaluation via SymPy
+        # Real Z3 SMT Solver Verification (with SymPy fallback if z3-solver unavailable)
         try:
-            from sympy import Symbol
-            from sympy.logic.boolalg import And
-            from sympy.logic.inference import satisfiable
+            import z3
 
-            sym_i1 = Symbol("I1_CriticalAssetPreservation")
-            sym_i2 = Symbol("I2_OntologicalConformance")
-            sym_i3 = Symbol("I3_AtomicInvertibility")
-            sym_i4 = Symbol("I4_ProportionalityBound")
+            def _solve_with_z3() -> tuple[bool, str, Dict[str, Any]]:
+                ctx = _get_z3_ctx(z3)
+                solver = z3.Solver(ctx=ctx)
+                z3_i1 = z3.Bool("I1_CriticalAssetPreservation", ctx=ctx)
+                z3_i2 = z3.Bool("I2_OntologicalConformance", ctx=ctx)
+                z3_i3 = z3.Bool("I3_AtomicInvertibility", ctx=ctx)
+                z3_i4 = z3.Bool("I4_ProportionalityBound", ctx=ctx)
 
-            theorem = And(
-                sym_i1 if i1_passed else ~sym_i1,
-                sym_i2 if i2_passed else ~sym_i2,
-                sym_i3 if (receipt is not None) else ~sym_i3,
-                sym_i4 if i4_passed else ~sym_i4,
-            )
-            model = satisfiable(theorem)
-            formal_model_dict = {str(k): bool(v) for k, v in model.items()} if isinstance(model, dict) else {}
-        except Exception:
-            formal_model_dict = {"symbolic_eval": is_admitted}
+                z3_disruption = z3.Real("disruption_cost", ctx=ctx)
+                z3_alpha = z3.Real("alpha", ctx=ctx)
+                z3_sev = z3.Real("severity_weight", ctx=ctx)
+                z3_conf = z3.Real("confidence", ctx=ctx)
+                z3_bound = z3.Real("proportionality_bound", ctx=ctx)
+
+                solver.add(z3_disruption == z3.RealVal(f"{disruption:.6f}", ctx=ctx))
+                solver.add(z3_alpha == z3.RealVal(f"{self._alpha:.6f}", ctx=ctx))
+                solver.add(z3_sev == z3.RealVal(f"{sev_weight:.6f}", ctx=ctx))
+                solver.add(z3_conf == z3.RealVal(f"{clamped_conf:.6f}", ctx=ctx))
+                solver.add(z3_bound == z3_alpha * z3_sev * z3_conf)
+                solver.add(z3_i4 == (z3_disruption <= z3_bound))
+                solver.add(z3_i1 == z3.BoolVal(i1_passed, ctx=ctx))
+                solver.add(z3_i2 == z3.BoolVal(i2_passed, ctx=ctx))
+                solver.add(z3_i3 == z3.BoolVal(receipt is not None, ctx=ctx))
+
+                if action.strip().lower() in {"drop_port", "isolate_port"} and i2_passed:
+                    raw_port = params.get("port", target)
+                    try:
+                        p_val = int(str(raw_port).strip())
+                        z3_port = z3.Int("target_port", ctx=ctx)
+                        solver.add(z3_port == p_val, z3_port >= 1, z3_port <= 65535)
+                    except (TypeError, ValueError):
+                        pass
+
+                solver.add(z3.And(z3_i1, z3_i2, z3_i3, z3_i4, z3_disruption <= z3_bound))
+                z3_status = solver.check()
+                smt2_out = solver.to_smt2()
+                admitted_out = (z3_status == z3.sat) and (len(violations) == 0)
+
+                if z3_status == z3.sat:
+                    z3_model = solver.model()
+                    model_out = {
+                        "I1_CriticalAssetPreservation": bool(z3.is_true(z3_model.eval(z3_i1, model_completion=True))),
+                        "I2_OntologicalConformance": bool(z3.is_true(z3_model.eval(z3_i2, model_completion=True))),
+                        "I3_AtomicInvertibility": bool(z3.is_true(z3_model.eval(z3_i3, model_completion=True))),
+                        "I4_ProportionalityBound": bool(z3.is_true(z3_model.eval(z3_i4, model_completion=True))),
+                        "solver_backend": "z3",
+                        "z3_version": z3.get_version_string(),
+                        "z3_status": "sat",
+                    }
+                else:
+                    model_out = {
+                        "I1_CriticalAssetPreservation": i1_passed,
+                        "I2_OntologicalConformance": i2_passed,
+                        "I3_AtomicInvertibility": receipt is not None,
+                        "I4_ProportionalityBound": i4_passed,
+                        "solver_backend": "z3",
+                        "z3_version": z3.get_version_string(),
+                        "z3_status": str(z3_status),
+                    }
+                return admitted_out, smt2_out, model_out
+
+            # All Z3 C++ AST creation/destruction executes inside _Z3_LOCK synchronously.
+            with _Z3_LOCK:
+                is_admitted, z3_smt2_raw, formal_model_dict = _solve_with_z3()
+        except ImportError:
+            is_admitted = len(violations) == 0
+            try:
+                from sympy import Symbol
+                from sympy.logic.boolalg import And
+                from sympy.logic.inference import satisfiable
+
+                sym_i1 = Symbol("I1_CriticalAssetPreservation")
+                sym_i2 = Symbol("I2_OntologicalConformance")
+                sym_i3 = Symbol("I3_AtomicInvertibility")
+                sym_i4 = Symbol("I4_ProportionalityBound")
+
+                theorem = And(
+                    sym_i1 if i1_passed else ~sym_i1,
+                    sym_i2 if i2_passed else ~sym_i2,
+                    sym_i3 if (receipt is not None) else ~sym_i3,
+                    sym_i4 if i4_passed else ~sym_i4,
+                )
+                model = satisfiable(theorem)
+                formal_model_dict = {str(k): bool(v) for k, v in model.items()} if isinstance(model, dict) else {}
+                formal_model_dict["solver_backend"] = "sympy_fallback"
+            except Exception:
+                formal_model_dict = {"symbolic_eval": is_admitted, "solver_backend": "python_fallback"}
 
         smt2_cert = self.export_smt_lib2(
             action=action,
@@ -227,6 +312,7 @@ class FormalSafetyVerifier:
             disruption=disruption,
             bound=bound,
             admitted=is_admitted,
+            z3_smt2=z3_smt2_raw,
         )
 
         # Create cryptographic audit digest over the entire verification execution
@@ -256,13 +342,14 @@ class FormalSafetyVerifier:
         disruption: float,
         bound: float,
         admitted: bool,
+        z3_smt2: str = "",
     ) -> str:
         """Generate a standardized SMT-LIB2 machine-checkable proof certificate."""
         status_str = "sat" if admitted else "unsat"
         i1_str = "true" if i1_passed else "false"
         i2_str = "true" if i2_passed else "false"
         i3_str = "true" if i3_passed else "false"
-        return (
+        header = (
             "; SMT-LIB2 v2.6 Machine-Checkable Formal Safety Certificate\n"
             "; Generated by CyberGuard First-Order Logic SMT Gate\n"
             "(set-logic QF_LRA)\n"
@@ -281,6 +368,9 @@ class FormalSafetyVerifier:
             "(assert (<= disruption_cost proportionality_bound))\n"
             "(check-sat)\n"
         )
+        if z3_smt2:
+            header += "\n; --- Z3 Solver Verification Proof ---\n" + z3_smt2
+        return header
 
     def _verify_invariant_i1(self, target: str, action: str) -> Tuple[bool, str]:
         """Check against critical infrastructure assets K_crit."""

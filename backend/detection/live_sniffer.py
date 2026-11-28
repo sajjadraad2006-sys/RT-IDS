@@ -1,7 +1,7 @@
 """Live Network Packet Capture & Flow Aggregation Engine.
 
 Provides real-time line-rate packet sniffing and bidirectional flow assembly:
-- Raw socket listener (IPv4/IPv6, TCP/UDP) with promiscuous mode support.
+- Raw socket listener (IPv4 TCP/UDP/ICMP) with promiscuous mode support.
 - Bidirectional 5-tuple flow aggregation with active and idle timeout flushing.
 - Online feature extraction generating the 32 standard CICFlowMeter features.
 - Streaming integration into CyberGuard Pipeline v2.

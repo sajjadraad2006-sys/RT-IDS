@@ -35,7 +35,7 @@ for artifact in TRAINED_DIR.glob("*"):
 
 # ── Detection pipeline ────────────────────────────────────────────────────────
 CLASSIFIER_CONFIDENCE = float(os.getenv("CG_CONFIDENCE", "0.9"))
-AUTOENCODER_K = float(os.getenv("CG_AE_K", "3"))          # threshold = mean + k*std
+AUTOENCODER_K = float(os.getenv("CG_AE_K", "3"))          # fallback mean + k*std multiplier when quantile=None (manifest threshold overrides)
 ZSCORE_THRESHOLD = float(os.getenv("CG_Z_THRESHOLD", "3"))
 CLASSES = ["Benign", "DDoS", "DoS", "PortScan", "BruteForce",
            "WebAttack", "Bot", "Infiltration"]

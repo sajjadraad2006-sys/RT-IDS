@@ -18,13 +18,13 @@ CyberGuard (RT-IDS) is an offline-first, hybrid intrusion detection and guarded 
 2. **Ingestion & Evidence Sources**
    - **Flow Record Uploads (`POST /api/detect/upload`):** Supports `.csv`, `.tsv`, `.json`, `.ndjson`, and `.jsonl` (enforcing duplicate JSON key checks and row/byte bounds).
    - **Suricata EVE Bridge (`POST /api/events/suricata/*`):** Bounded EVE ingestion (`cyberguard-security-event-v1`) with strict ATT&CK rule metadata provenance (`docs/SURICATA_EVIDENCE_BRIDGE.md`).
-   - **Live Sniffer Worker ([`live_sniffer.py`](backend/detection/live_sniffer.py), [`live_worker.py`](backend/detection/live_worker.py)):** Optional live capture worker under `/api/detect/live/*`; refuses autonomous containment unless the active bundle is `production_approved=true`.
+   - **Live Sniffer Worker ([`live_sniffer.py`](backend/detection/live_sniffer.py), [`live_worker.py`](backend/detection/live_worker.py)):** Optional live capture worker under `/api/detect/live/*` supporting IPv4 (TCP/UDP/ICMP) flow aggregation; refuses autonomous containment unless the active bundle is `production_approved=true` and Dual/Two-Person approval holds.
    - **Future Adapter:** Zeek `conn.log` JSON schema specification ([`docs/LIVE_INGESTION_DESIGN.md`](docs/LIVE_INGESTION_DESIGN.md)) — design only, not yet implemented.
 
 3. **Security Knowledge, Safety Gate & Advisory Response**
    - **Local Knowledge Graph ([`backend/mitre/`](backend/mitre/), [`backend/intelligence/`](backend/intelligence/)):** Synchronized Enterprise ATT&CK v19.1 (`enterprise-attack-v19.1.json`, 697 active techniques), D3FEND v1.5.0 (272 defensive techniques, 4,154 inferred relationships), plus CISA KEV, FIRST EPSS, and OSV caches.
    - **Advisory Reasoning ([`backend/decision/`](backend/decision/), [`backend/llm/`](backend/llm/)):** Constrained JSON schema over bounded Smart Logs (`Foundation-Sec-8B` / `RedSage-8B` via local `llama-server` or remote OpenAI-compatible API) with deterministic policy fallback.
-   - **Formally Verified Actuator Gate ([`backend/safety/formal_verifier.py`](backend/safety/formal_verifier.py), [`backend/actuators/router.py`](backend/actuators/router.py)):** Enforces safety invariants ($I_1$ protected hosts/services, $I_2$ IP/target sanitization, $I_3$ bounded TTL, $I_4$ Two-Person authorization), defaults to `simulation` mode with HMAC-SHA256 rollback receipts, and blocks live enforcement whenever the loaded bundle is `evaluation_only`.
+   - **Formally Verified Actuator Gate ([`backend/safety/formal_verifier.py`](backend/safety/formal_verifier.py), [`backend/actuators/router.py`](backend/actuators/router.py)):** Verifies safety invariants ($I_1$ protected hosts/services, $I_2$ D3FEND action conformance, $I_3$ atomic HMAC-SHA256 rollback receipts, $I_4$ proportionality) via an embedded **Z3 SMT solver** (`z3-solver`, with SymPy fallback) + SMT-LIB2 certificates, defaults to `simulation` mode, and blocks live enforcement when the bundle is `evaluation_only` or lacks a distinct Two-Person approver (`CG_LIVE_APPROVER_ID`).
 
 ---
 

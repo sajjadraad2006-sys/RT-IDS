@@ -289,6 +289,10 @@ class LiveFlowWorker:
                         logger.warning(explanation)
                     else:
                         ttl_sec = int(os.getenv("CG_CONTAINMENT_TTL_SECONDS", "3600"))
+                        # Two-Person Rule: live enforcement requires an independent
+                        # operator approver (CG_LIVE_APPROVER_ID) distinct from the worker;
+                        # dry-run simulation proceeds without dual human approval.
+                        approver_id = os.getenv("CG_LIVE_APPROVER_ID", "").strip()
                         act_res = default_router.execute_action(
                             action="block_ip",
                             target=src_ip,
@@ -298,7 +302,7 @@ class LiveFlowWorker:
                                 "confidence": float(alert.confidence or 0.90),
                                 "ttl_seconds": ttl_sec,
                                 "initiator_id": "system:live_flow_worker",
-                                "approver_id": "policy:autonomous_active_defense",
+                                "approver_id": approver_id,
                             },
                             mode=exec_mode,
                         )

@@ -36,3 +36,4 @@ torch==2.13.0
 uvicorn[standard]==0.52.1
 xgboost-cpu==3.4.0 ; sys_platform == "linux"
 xgboost==3.4.0 ; sys_platform != "linux"
+z3-solver==5.4.1.0

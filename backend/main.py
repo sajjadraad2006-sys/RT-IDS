@@ -54,7 +54,7 @@ async def _lifespan(app: FastAPI):
     except Exception as reaper_err:
         logging.getLogger("cyberguard.main").error("Failed to start TTL reaper or sweep expired actions: %s", reaper_err, exc_info=True)
 
-    # Automatically ensure local LLM engine (Foundation-Sec-8B on RTX 5050) is running
+    # Automatically ensure configured local LLM engine is running (non-blocking)
     try:
         from .llm.manager import ensure_local_llm
         ensure_local_llm(background=True)
@@ -80,10 +80,11 @@ app = FastAPI(
     title="CyberGuard",
     version="2.0.0",
     description=(
-        "Autonomous Real-Time Intrusion Detection & Active Cyber Defense System (RT-IDS). "
-        "Pipeline v2 executes high-throughput ML inference (mean 2.3ms/flow, p99 3.7ms) with "
-        "sliding-window multi-target scan correlation, live raw-packet sniffing (AF_PACKET / WinRaw), "
-        "and guarded autonomous containment actuators with cryptographic HMAC-SHA256 rollback receipts."
+        "Autonomous Intrusion Detection & Guarded Cyber Defense API (API Contract v2). "
+        "Pipeline v2 executes vectorized ML inference (measured CICIDS2017 candidate batch "
+        "mean ~0.0027 ms/flow; per-upload end-to-end latency includes schema parsing and SQLite "
+        "persistence) alongside sliding-window scan correlation, IPv4 live packet sniffing, "
+        "and Z3/SymPy-verified containment actuators with HMAC-SHA256 rollback receipts."
     ),
     lifespan=_lifespan,
 )

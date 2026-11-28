@@ -429,5 +429,46 @@ def test_enforcement_mode_with_approved_model_executes_containment(monkeypatch):
     flow = {"src_ip": "198.51.100.95", "dst_ip": "10.0.0.1", "dst_port": 80, "syn_flag_count": 1.0}
     alerts = worker.process_flows([flow])
     assert len(alerts) == 1
-    # Gate passed! Not rejected
+    # Gate passed! Not rejected as evaluation_only
     assert "rejected: evaluation_only_model" not in alerts[0]["explanation"]
+    # Without an explicit distinct human approver (CG_LIVE_APPROVER_ID), Two-Person Rule blocks live OS enforcement
+    assert alerts[0]["executed_action"] == "blocked_by_policy:block_ip"
+    assert "Two-Person Rule violation" in alerts[0]["explanation"]
+
+
+def test_live_worker_allows_enforcement_with_distinct_approver(monkeypatch):
+    """Verify explicit CG_LIVE_APPROVER_ID satisfies Two-Person Rule for approved models."""
+    from types import SimpleNamespace
+    from backend.detection.live_worker import LiveFlowWorker
+    from backend.detection.pipeline import Alert
+    from backend.actuators.router import default_router
+
+    monkeypatch.setenv("CG_ACTIVE_DEFENSE_MODE", "enforcement")
+    monkeypatch.setenv("CG_ALLOW_EVALUATION_ENFORCEMENT", "false")
+    monkeypatch.setenv("CG_LIVE_APPROVER_ID", "soc-lead-oncall")
+    monkeypatch.setattr(default_router.firewall, "is_elevated", lambda: True)
+    monkeypatch.setattr(
+        "backend.actuators.firewall.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="OK", stderr=""),
+    )
+
+    worker = LiveFlowWorker()
+    alert_approved = Alert(
+        severity="critical",
+        type="DDoS-SYN",
+        confidence=0.98,
+        route="known_attack",
+        evidence={"src_ip": "198.51.100.96", "artifact": {"production_approved": True}},
+    )
+
+    class MockApprovedPipe:
+        production_approved = True
+        def detect_batch(self, batch):
+            return [alert_approved]
+
+    worker.set_pipeline_getter(lambda: MockApprovedPipe())
+    alerts = worker.process_flows([{"src_ip": "198.51.100.96", "dst_ip": "10.0.0.1", "dst_port": 80}])
+    assert len(alerts) == 1
+    assert alerts[0]["executed_action"] == "executed:block_ip"
+    if alerts[0]["rollback_token"]:
+        default_router.rollback_action(alerts[0]["rollback_token"])

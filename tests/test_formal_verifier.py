@@ -156,3 +156,28 @@ def test_formal_smt_lib2_certificate_and_model_export(verifier):
     assert "(assert (<= disruption_cost proportionality_bound))" in res.smt_lib2_certificate
     assert res.formal_model is not None
     assert res.formal_model.get("I1_CriticalAssetPreservation") is True
+    assert res.formal_model.get("solver_backend") == "z3"
+    assert "; --- Z3 Solver Verification Proof ---" in res.smt_lib2_certificate
+
+
+def test_z3_enforces_port_bounds_and_unsat_rejection(verifier):
+    """Verify real Z3 solver evaluates port bounds and proportionality unsat cleanly."""
+    good = verifier.verify_and_sign(
+        action="drop_port",
+        target="443",
+        severity="critical",
+        confidence=0.99,
+        parameters={"port": 443},
+    )
+    assert good.admitted is True
+    assert good.formal_model.get("z3_status") == "sat"
+    assert "(declare-fun target_port () Int)" in good.smt_lib2_certificate
+
+    bad = verifier.verify_and_sign(
+        action="isolate_host",
+        target="workstation-07",
+        severity="low",
+        confidence=0.40,
+    )
+    assert bad.admitted is False
+    assert bad.formal_model.get("z3_status") == "unsat"
