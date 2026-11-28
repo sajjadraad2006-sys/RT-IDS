@@ -12,7 +12,7 @@ CyberGuard (RT-IDS) is an offline-first, hybrid intrusion detection and guarded 
    - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Validates 32 canonical flow features (`FlowSchemaValidator`, fail-closed on unsupported or malformed rows) with microsecond durations (`FEATURE_ALIASES` supports CICIDS2017, CSE-CIC-IDS2018, CICDDoS2019, and CICIoMT2024 spellings). `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on 9 heavy-tailed volumetric flow features (`VOLUMETRIC_INDICES`), followed by `RobustScaler` standardization and `[-50, 50]` clipping.
    - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost model (CUDA GPU when available, CPU fallback) evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
    - **Stage 3 — Statistical Evidence ([`statistical.py`](backend/detection/statistical.py)):** Benign-fitted Z-score deviation evidence (`threshold` calibrated on held-out benign `p99`). Discrete protocol flags with zero training variance clamp safely to `<= 2.0` rather than poisoning scores; Z-score evidence never short-circuits known-attack classification.
-   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Configurable symmetric PyTorch autoencoder (`N -> 128 -> 64 -> 16 -> 64 -> 128 -> N` in `v3`, backward-compatible with `64 -> 32 -> 16` checkpoints) trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
+   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Supports both legacy MLP (`64 -> 32 -> 16`) and the upgraded **`HybridResAE`** (`N -> 128 -> 64 -> 24` denoising residual network with `LayerNorm` + `SiLU`, per-feature standardized reconstruction error, and latent-space Mahalanobis distance), trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
    - **Deterministic Routing ([`router.py`](backend/detection/router.py)):** Routes each flow explicitly to `known_attack`, `unknown_anomaly_review`, `human_review`, or `benign` without silently dropping low-confidence rows.
 
 2. **Ingestion & Evidence Sources**
@@ -61,14 +61,14 @@ Trained via `python scripts/prepare_external_caches.py` + `python scripts/train_
 | Detector / Component | Weighted F1 | Macro F1 | Precision | Recall | Batch Latency (ms/flow) | Notes |
 |---|---:|---:|---:|---:|---:|---|
 | **XGBoost Classifier** (`8 classes`) | **0.9665** | **0.8505** | **0.9666** | **0.9669** | `0.003035` | Accuracy `0.9669`, 10-bin ECE `0.006622`, calibrated `conf >= 0.58` |
-| **Full Pipeline v2 (Binary Attack vs Benign)** | — | — | **0.9428** | **0.9455** | `0.004152` | Binary Attack **F1 = `0.9442`** (up from `0.8333` in `v2`), Benign FPR **`1.85%`** (`0.018476`) |
+| **Full Pipeline v2 (Binary Attack vs Benign)** | — | — | **0.9362** | **0.9485** | `0.004099` | Binary Attack **F1 = `0.9423`** (up from `0.8333` in `v2`), Benign FPR **`2.08%`** (`0.020834`) |
 | **Statistical Z-Score** (calibrated `thr=7.7135`) | — | — | `0.8069` | `0.0915` | `0.000611` | Binary Attack F1 `0.1643`; independent anomaly evidence only |
 | **Isolation Forest Baseline** (`n=50,000` sample) | — | — | `0.8180` | `0.0580` | `0.003401` | Binary Attack F1 `0.1083`; classical unsupervised baseline |
-| **Deep Autoencoder (OOD)** (`128 -> 64 -> 16`) | — | — | — | — | `0.000505` | Trained on `500,000` stratified Benign; Mean Benign err `0.0317` vs Attack err `0.5711` (**18.01x ratio**) |
+| **Deep Autoencoder (`HybridResAE`)** (`128 -> 64 -> 24`) | — | — | — | — | `0.000453` | Trained on `500,000` stratified Benign; Mean Benign score `0.4256` vs Attack score `5.3810` (**12.64x ratio**) |
 
-- **Autoencoder OOD Calibration:** Empirical `99.0`th validation percentile threshold = `0.4284`. On held-out test flows: benign false-positive rate = **`0.76%`** (`0.007564`, down from `1.50%` in `v2`), attack OOD flag rate = **`38.45%`** (`0.384519`, up from `28.63%` in `v2`).
-- **Combined Vectorized ML Inference:** `0.004152 ms/flow` (`240,867.8 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
-- **Routing Breakdown (`N = 1,511,678`):** `benign`: `1,142,127` · `known_attack`: `340,810` · `unknown_anomaly_review`: `18,913` · `human_review`: `9,828`.
+- **Autoencoder OOD Calibration (`HybridResAE`):** Empirical `99.0`th validation percentile threshold = `2.3817`. On held-out test flows: benign false-positive rate = **`1.00%`** (`0.010036`, down from `1.50%` in `v2`), attack OOD detection rate = **`54.92%`** (`0.549187`, up from `28.63%` in `v2` and `38.45%` with plain MLP).
+- **Combined Vectorized ML Inference:** `0.004099 ms/flow` (`243,961.9 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
+- **Routing Breakdown (`N = 1,511,678`):** `benign`: `1,139,303` · `known_attack`: `340,810` · `unknown_anomaly_review`: `21,737` · `human_review`: `9,828`.
 
 ### 2. Per-Class XGBoost Classifier Breakdown (`v3` vs `v2` vs Historical `candidate_cicids2017`)
 
@@ -87,8 +87,8 @@ Trained via `python scripts/prepare_external_caches.py` + `python scripts/train_
 > - **`PortScan`** improved from `0.3778` to **`0.8618`** (`13,017` test flows) and **`WebAttack`** improved to **`0.8862`**; `DoS -> PortScan` cross-confusion dropped from `2.65%` (`1,019/38,421`) in `v2` to `0.85%` (`994/116,249`) in `v3`.
 > - **`Infiltration` (`F1 = 0.3362`):** Although improved from `0.2421`, encrypted C2/exfiltration still overlaps heavily with normal HTTPS/DNS flow statistics (`5,771` Benign -> Infiltration; `5,748` Infiltration -> Benign). Suricata EVE rule correlation ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) remains essential alongside flow features.
 > - **Unseen OOD & Untouched Enterprise PCAP Evaluation (`AIT-LDSv2`):**
->   - On `122,770` unseen `CICIoT2023`/`CICIoMT2024` spoofing/malformed flows (`DNS_Spoofing`, `MITM-ArpSpoofing`, `ARP_Spoofing`, `MQTT-Malformed_Data` — L2/application attacks mixed with IoT background traffic), Pipeline v2 flagged `21.50%` (`26,401`) as actionable (`16,899` known_attack, `6,288` human_review, `3,214` unknown_anomaly_review; Autoencoder flag rate `2.79%`).
->   - Running `scripts/eval_pcap.py` directly on 4 **100% untouched** `AIT-LDSv2` (`russellmitchell.zip`) PCAPs (`625,552` flows across `4.24M` packets at `10,766.1 flows/sec` end-to-end) routed `429,855` `benign`, `185,511` `known_attack`, `6,993` `unknown_anomaly_review` (including `5,628` + `1,066` on the enterprise webserver captures), and `3,193` `human_review`. Bursty DNS-tunneling (`dnsteal`) and HTTP scanning (`wpdiscuz`) flows triggered `DDoS`/`DoS` classifier alerts on unseen topology, confirming why `production_approved` must stay `false` until domain-specific calibration and shadow validation complete.
+>   - On `122,770` unseen `CICIoT2023`/`CICIoMT2024` spoofing/malformed flows (`DNS_Spoofing`, `MITM-ArpSpoofing`, `ARP_Spoofing`, `MQTT-Malformed_Data` — L2/application attacks mixed with IoT background traffic), Pipeline v2 flagged `21.20%` (`26,033`) as actionable (`16,899` known_attack, `6,288` human_review, `2,846` unknown_anomaly_review; Autoencoder flag rate `2.58%`).
+>   - Running `scripts/eval_pcap.py` directly on 4 **100% untouched** `AIT-LDSv2` (`russellmitchell.zip`) PCAPs (`625,552` flows across `4.24M` packets at `12,630.2 flows/sec` end-to-end) routed `98,958` `benign`, `185,511` `known_attack`, `337,890` `unknown_anomaly_review`, and `3,193` `human_review`. Notably, `HybridResAE` surfaced **`151,877`** flows on `ait_dnsteal_exfil.pcap` (`60.2%`) and **`151,726`** flows on `ait_wpdiscuz_webattack.pcap` (`60.7%`) as `unknown_anomaly_review` (whereas the plain MLP flagged `<0.1%`), while also flagging `~52%` on the unseen `ait_webserver` enterprise topology — confirming both higher zero-day sensitivity and the necessity of site-local calibration & `shadow.py` validation before setting `production_approved: true`.
 
 ### 3. Historical Baselines (`candidate-unified-2017-2022-v2` & `candidate_cicids2017`)
 
@@ -149,6 +149,9 @@ python scripts/prepare_external_caches.py
 
 # Unified 2017-2024 Pipeline v2 (v3) candidate training
 python scripts/train_unified_v3.py
+
+# Upgrade only Stage 4 Autoencoder to HybridResAE on an existing v3 bundle
+python scripts/upgrade_ae_v3.py
 
 # Prior 2017-2022 Pipeline v2 candidate training
 python scripts/train_unified_ids.py

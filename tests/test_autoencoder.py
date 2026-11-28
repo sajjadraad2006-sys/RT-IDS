@@ -134,6 +134,35 @@ def test_custom_hidden_dims_save_and_load(tmp_path):
     assert loaded.hidden_dims == (128, 64, 16)
     assert abs(loaded.threshold - ae.threshold) < 1e-5
     np.testing.assert_allclose(loaded.score_batch(X_val), ae.score_batch(X_val), rtol=1e-5, atol=1e-5)
+
+
+def test_hybrid_res_ae_detects_shift_and_preserves_calibration(tmp_path):
+    import torch
+    torch.manual_seed(19)
+    rng = np.random.default_rng(19)
+    X_benign = rng.normal(0, 1, size=(1200, N_FEATURES))
+    X_val = rng.normal(0, 1, size=(300, N_FEATURES))
+    ae = AutoencoderDetector(
+        n_features=N_FEATURES,
+        quantile=99.0,
+        hidden_dims=(128, 64, 24),
+        dropout=0.05,
+        architecture="hybrid_res_ae",
+    ).fit(X_benign, X_val, epochs=10, batch=256)
+
+    val_errs = ae.errors(X_val)
+    assert abs(ae.threshold - float(np.percentile(val_errs, 99.0))) < 1e-5
+    # Test subtle shift (only 4 features shifted slightly — hybrid catches both recon & latent shift)
+    anomalous = rng.normal(0, 1, size=(64, N_FEATURES))
+    anomalous[:, :4] += 5.0
+    assert float(ae.score_batch(anomalous).mean()) > float(val_errs.mean()) * 2.5
+
+    path = tmp_path / "hybrid_ae.pt"
+    ae.save(path)
+    loaded = AutoencoderDetector(n_features=N_FEATURES).load(path, N_FEATURES)
+    assert loaded.architecture == "hybrid_res_ae"
+    assert abs(loaded.threshold - ae.threshold) < 1e-5
+    np.testing.assert_allclose(loaded.score_batch(X_val), val_errs, rtol=1e-5, atol=1e-5)
     assert ae.net is not None and not ae.net.training
 
     path = tmp_path / "ae_bn.pt"

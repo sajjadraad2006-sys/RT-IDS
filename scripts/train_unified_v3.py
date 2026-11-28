@@ -334,8 +334,9 @@ def main() -> None:
         X_train.shape[1],
         k=3.0,
         quantile=99.0,
-        hidden_dims=(128, 64, 16),
+        hidden_dims=(128, 64, 24),
         dropout=0.05,
+        architecture="hybrid_res_ae",
     ).fit(
         X_train[ae_train_sel],
         X_cal[ae_cal_sel],
