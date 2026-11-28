@@ -162,9 +162,10 @@ window.CG = window.CG || {};
 
   /* ---------------- provider badge + boot ---------------- */
   async function paintProvider() {
-    const [s, health] = await Promise.all([
+    const [s, health, telem] = await Promise.all([
       CG.api.getSettings().catch(() => ({ llm_provider: "local", local_model: "foundation-sec" })),
-      CG.api.health().catch(() => ({ ok: true, status: "reachable" })),
+      CG.api.health().catch(() => ({ ok: false, status: "unreachable" })),
+      CG.api.systemTelemetry ? CG.api.systemTelemetry().catch(() => null) : Promise.resolve(null),
     ]);
     const title = document.getElementById("provider-title");
     const label = document.getElementById("provider-label");
@@ -177,17 +178,19 @@ window.CG = window.CG || {};
       if (dot) dot.className = "dot dot-warn";
       return;
     }
+    const ok = Boolean(health?.ok);
     if (s.llm_provider === "local") {
       const configured = s.local_model === "redsage" ? "RedSage-8B" : "Foundation-Sec-8B";
-      if (title) title.textContent = `RTX 5050 · ${configured}`;
-      if (label) label.textContent = "Vulkan GPU · 44.8 t/s · Defense Armed";
-      if (tag) tag.textContent = `local · ${configured} · active`;
-      if (dot) dot.className = "dot dot-ok pulse";
+      const hw = telem?.gpu?.available && telem.gpu.name ? telem.gpu.name : "Local Runtime";
+      if (title) title.textContent = `${hw} · ${configured}`;
+      if (label) label.textContent = ok ? "Local LLM Online" : "Local LLM Offline (Fallback Active)";
+      if (tag) tag.textContent = `local · ${configured} · ${ok ? "online" : "offline"}`;
+      if (dot) dot.className = ok ? "dot dot-ok pulse" : "dot dot-warn";
     } else {
       if (title) title.textContent = "Cloud API Provider";
-      if (label) label.textContent = s.api_model || "Remote Model Active";
-      if (tag) tag.textContent = `api · ${s.api_model || "cloud"} · active`;
-      if (dot) dot.className = "dot dot-ok pulse";
+      if (label) label.textContent = `${s.api_model || "Remote Model"} · ${ok ? "Online" : "Unverified"}`;
+      if (tag) tag.textContent = `api · ${s.api_model || "cloud"} · ${ok ? "online" : "offline"}`;
+      if (dot) dot.className = ok ? "dot dot-ok pulse" : "dot dot-warn";
     }
   }
 
@@ -205,10 +208,25 @@ window.CG = window.CG || {};
       return;
     }
 
-    banner.className = "operational-banner mode-production";
-    banner.innerHTML = `<strong>CyberGuard Active AI Defense Armed</strong> · RTX 5050 Laptop GPU Accelerated (Vulkan) · MITRE ATT&amp;CK &amp; D3FEND RAG Grounded · Autonomous Containment Ready`;
-    engine.textContent = "Active Defense Armed · GPU Online";
-    dot.className = "dot dot-ok pulse";
+    const pipe = CG.api.pipelineHealth
+      ? await CG.api.pipelineHealth().catch(() => null)
+      : null;
+    if (pipe && pipe.operational_mode === "production" && pipe.production_approved) {
+      banner.className = "operational-banner mode-production";
+      banner.innerHTML = `<strong>Production-Approved Mode</strong> · Integrity Verified (${esc(pipe.artifact_pipeline_version || "v2")}) · Active Defense: ${esc(pipe.active_defense_status || "simulation_only")}`;
+      engine.textContent = `Production · ${pipe.active_defense_status || "ready"}`;
+      dot.className = "dot dot-ok pulse";
+    } else if (pipe && (pipe.operational_mode === "evaluation_only" || pipe.integrity_verified)) {
+      banner.className = "operational-banner mode-eval";
+      banner.innerHTML = `<strong>Evaluation-Only Mode</strong> · Detections are unverified model evidence (<code>production_approved=false</code>); live enforcement is disabled.`;
+      engine.textContent = "Evaluation-Only · Simulation Mode";
+      dot.className = "dot dot-warn";
+    } else {
+      banner.className = "operational-banner mode-demo";
+      banner.textContent = `Pipeline unavailable — ${pipe?.integrity_error || "artifact verification failed"}.`;
+      engine.textContent = "Pipeline Unavailable";
+      dot.className = "dot dot-warn";
+    }
   }
 
   document.getElementById("provider-badge").addEventListener("click", () => route("settings"));

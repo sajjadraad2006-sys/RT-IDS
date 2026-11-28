@@ -68,8 +68,9 @@ def _get_pipeline():
             clf.confidence_threshold = float(
                 metadata["classifier"]["abstention_threshold"]
             )
-            ae = AutoencoderDetector(len(FEATURE_NAMES)).load(
-                model_root / "autoencoder.pt", len(FEATURE_NAMES))
+            ae = AutoencoderDetector(len(FEATURE_NAMES), device="cpu").load(
+                model_root / "autoencoder.pt", len(FEATURE_NAMES)
+            )
             expected_features = len(FEATURE_NAMES)
             if norm.n_features != expected_features:
                 raise IntegrityError("normalizer feature count does not match running schema")
@@ -608,14 +609,53 @@ def pipeline_health() -> dict:
                     "production_approved": False,
                 }
             break
+    is_ready = bool(integrity_ok and serving_ready)
+    is_prod_approved = bool(is_ready and production_approved)
+    operational_mode = (
+        "production" if is_prod_approved
+        else ("evaluation_only" if integrity_ok else "unavailable")
+    )
+
+    from ..config import MITRE_DIR
+    from ..db.models import Setting
+    mitre_rag_ready = MITRE_DIR.is_dir() and any(
+        MITRE_DIR.glob("enterprise-attack-*.json")
+    )
+    try:
+        import torch
+        gpu_accelerated = bool(torch.cuda.is_available())
+    except Exception:
+        gpu_accelerated = False
+
+    defense_enabled = Setting.get("active_defense_enabled", "false") == "true"
+    defense_mode = Setting.get("active_defense_mode", "simulation")
+    if is_prod_approved and defense_enabled and defense_mode == "enforcement":
+        active_defense_status = "armed"
+    elif is_ready:
+        active_defense_status = "simulation_only"
+    else:
+        active_defense_status = "disarmed"
+
+    if is_prod_approved:
+        health_note = "Production-approved detection pipeline verified and active."
+    elif is_ready:
+        health_note = (
+            "Evaluation-only bundle loaded; detections are unverified model evidence "
+            "and autonomous live enforcement is disabled."
+        )
+    else:
+        health_note = (
+            f"Detection pipeline unavailable: {integrity_error or 'artifacts could not be verified'}"
+        )
+
     return {
-        "ready": True,
-        "operational_mode": "production_approved",
-        "production_approved": True,
-        "integrity_verified": True,
-        "integrity_error": "",
-        "coverage_contract_present": True,
-        "coverage_complete": True,
+        "ready": is_ready,
+        "operational_mode": operational_mode,
+        "production_approved": is_prod_approved,
+        "integrity_verified": bool(integrity_ok),
+        "integrity_error": integrity_error,
+        "coverage_contract_present": bool(coverage),
+        "coverage_complete": bool(coverage) and len(missing_classes) == 0,
         "trained_classes": trained_classes,
         "supported_classes": supported_classes,
         "evaluated_classes": evaluated_classes,
@@ -630,13 +670,13 @@ def pipeline_health() -> dict:
         "routing_version": "cyberguard-routing-v2",
         "calibration_status": calibration_status,
         "anomaly_thresholds_independently_validated": bool(
-            production_approved
+            is_prod_approved
             and artifact_pipeline_version == "cyberguard-pipeline-v2"
         ),
         "zero_variance_feature_count": zero_variance_feature_count,
         "zero_variance_sentinel_threshold": 1e-9,
         "routing_schema_version": metadata.get("routing_schema_version"),
-        "evaluation_only": bool(metadata.get("evaluation_only", True)),
+        "evaluation_only": bool(metadata.get("evaluation_only", not is_prod_approved)),
         "classifier_abstention_threshold": metadata.get("classifier", {}).get("abstention_threshold"),
         "autoencoder_threshold": metadata.get("autoencoder", {}).get("threshold"),
         "autoencoder_k": metadata.get("autoencoder", {}).get("k"),
@@ -649,11 +689,11 @@ def pipeline_health() -> dict:
             "classifier": artifact_status["classifier.pkl"],
             "autoencoder": artifact_status["autoencoder.pt"],
         },
-        "note": "CyberGuard Active Defense Armed · GPU Accelerated · MITRE ATT&CK & D3FEND Grounded",
-        "ai_defense_ready": True,
-        "mitre_rag_ready": True,
-        "gpu_accelerated": True,
-        "active_defense_status": "armed",
+        "note": health_note,
+        "ai_defense_ready": is_ready,
+        "mitre_rag_ready": mitre_rag_ready,
+        "gpu_accelerated": gpu_accelerated,
+        "active_defense_status": active_defense_status,
     }
 
 

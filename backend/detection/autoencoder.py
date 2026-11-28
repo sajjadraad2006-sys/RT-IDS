@@ -1,15 +1,14 @@
 """Stage 4 — Deep autoencoder for unknown-behavior detection.
 
 Trained ONLY on benign traffic. Attack = high reconstruction error.
-Architecture: N → 64 → 32 → 16 (bottleneck) → 32 → 64 → N
-Threshold: mean + k*std of validation reconstruction errors (k=2 or 3).
-
-This is what the thesis was missing entirely: catching patterns the
-classifier has NEVER seen, without any LLM involvement.
+Architecture: N -> 64 -> 32 -> 16 (bottleneck) -> 32 -> 64 -> N.
+Threshold: empirical validation quantile (default 99.5th percentile) when
+``quantile`` is set, or ``mean + k * std`` of validation errors when
+``quantile=None``.
 
 The autoencoder learns to compress-and-reconstruct benign traffic through
-a 16-neuron bottleneck. When it sees something that doesn't "look normal",
-the reconstruction error spikes — signaling an unknown anomaly for review.
+a 16-neuron bottleneck. When it sees traffic deviating from the learned benign
+manifold, reconstruction error rises — signaling an unknown anomaly for review.
 """
 from __future__ import annotations
 import logging
@@ -28,7 +27,7 @@ log = logging.getLogger("cyberguard.autoencoder")
 
 
 class _AE(_AE_BASE):
-    """Symmetric autoencoder: N → 64 → 32 → 16 → 32 → 64 → N.
+    """Symmetric autoencoder: N -> 64 -> 32 -> 16 -> 32 -> 64 -> N.
 
     The 16-neuron bottleneck forces the network to learn a compact
     representation of "normal" — anything that can't be compressed
@@ -66,8 +65,10 @@ class AutoencoderDetector:
 
     Args:
         n_features: Number of input features.
-        k: Threshold multiplier — threshold = mean + k * std of benign errors.
-           k=3 is balanced; k=2 catches more but raises false positives.
+        k: Fallback threshold multiplier (mean + k * std) used when
+           ``quantile`` is None.
+        quantile: Empirical percentile in ``(0, 100]`` (or fraction ``(0, 1)``)
+           computed on held-out benign validation errors. Defaults to ``99.5``.
         device: 'cuda', 'cpu', or None for auto-detect.
     """
 
@@ -100,18 +101,26 @@ class AutoencoderDetector:
             batch: Mini-batch size.
             callback: Optional function(epoch, loss) called each epoch.
         """
+        if torch is None or self.net is None:
+            raise RuntimeError("PyTorch is required to fit neural autoencoder")
+        if len(X_benign) == 0 or len(X_val) == 0:
+            raise ValueError("X_benign and X_val must both be non-empty")
+
         opt = torch.optim.Adam(self.net.parameters(), lr=lr, weight_decay=1e-5)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, patience=5, factor=0.5)
         loss_fn = nn.MSELoss(reduction="none")
         Xb = torch.tensor(X_benign, dtype=torch.float32, device=self.device)
 
-        self.net.train()
         for epoch in range(epochs):
+            # BatchNorm1d requires >1 sample per batch while in training mode.
+            self.net.train(len(Xb) > 1)
             perm = torch.randperm(len(Xb), device=self.device)
             epoch_loss = 0.0
             n_batches = 0
             for i in range(0, len(Xb), batch):
                 idx = perm[i:i + batch]
+                if len(idx) < 2 and len(Xb) > 1:
+                    continue
                 out = self.net(Xb[idx])
                 loss = loss_fn(out, Xb[idx]).mean()
                 opt.zero_grad()
@@ -124,12 +133,16 @@ class AutoencoderDetector:
             if callback:
                 callback(epoch, avg_loss)
 
+        self.net.eval()
         # Calibrate threshold on held-out BENIGN validation data
         errs = self.errors(X_val)
         self._mean_err = float(errs.mean())
         self._std_err = float(errs.std())
         if self.quantile is not None:
-            q = float(self.quantile if self.quantile > 1.0 else self.quantile * 100.0)
+            raw_q = float(self.quantile)
+            if not np.isfinite(raw_q) or raw_q <= 0.0 or raw_q > 100.0:
+                raise ValueError(f"quantile must be in (0, 100], got {self.quantile}")
+            q = raw_q * 100.0 if raw_q < 1.0 else raw_q
             self.threshold = float(np.percentile(errs, q))
             log.info("Autoencoder threshold calibrated via %.2fth empirical percentile: %.4f (mean=%.4f, std=%.4f)",
                      q, self.threshold, self._mean_err, self._std_err)
@@ -140,16 +153,28 @@ class AutoencoderDetector:
         return self
 
     @_no_grad
-    def errors(self, X: np.ndarray) -> np.ndarray:
-        """Compute per-sample reconstruction MSE.
+    def errors(self, X: np.ndarray, batch_size: int = 8192) -> np.ndarray:
+        """Compute per-sample reconstruction MSE in bounded mini-batches.
 
         Returns:
             1D array of reconstruction errors (length = number of samples).
         """
+        if torch is None or self.net is None:
+            raise RuntimeError("PyTorch is required to score neural autoencoder")
         self.net.eval()
-        Xt = torch.tensor(X, dtype=torch.float32, device=self.device)
-        out = self.net(Xt)
-        errors = ((out - Xt) ** 2).mean(dim=1).cpu().numpy()
+        X_arr = np.asarray(X, dtype=np.float32)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(1, -1)
+        if len(X_arr) == 0:
+            return np.zeros((0,), dtype=np.float32)
+
+        chunks = []
+        for start in range(0, len(X_arr), batch_size):
+            Xt = torch.tensor(X_arr[start:start + batch_size], dtype=torch.float32, device=self.device)
+            out = self.net(Xt)
+            chunk_errs = ((out - Xt) ** 2).mean(dim=1).cpu().numpy()
+            chunks.append(chunk_errs)
+        errors = np.concatenate(chunks, axis=0) if len(chunks) > 1 else chunks[0]
         return np.clip(
             np.nan_to_num(errors, nan=1e30, posinf=1e30, neginf=1e30),
             0.0, 1e30,
@@ -175,8 +200,7 @@ class AutoencoderDetector:
         return err > self.threshold, err
 
     def anomaly_ratio(self, err: float) -> float:
-        """How many standard deviations above the mean this error is.
-        Useful for severity scoring: ratio > k means anomalous."""
+        """How many standard deviations above the mean this error is."""
         if self._std_err <= 0:
             return 0.0
         return (err - self._mean_err) / max(self._std_err, 1e-9)
@@ -197,13 +221,14 @@ class AutoencoderDetector:
         log.info("Autoencoder saved to %s", path)
 
     def load(self, path: str | Path, n_features: int | None = None) -> "AutoencoderDetector":
-        """Load model from disk."""
+        """Load model from disk in evaluation mode."""
         if torch is None:
             raise RuntimeError("PyTorch is required to load neural autoencoder artifacts")
         ckpt = torch.load(path, map_location=self.device, weights_only=True)
         nf = n_features or ckpt.get("n_features", self.n_features)
         self.net = _AE(nf).to(self.device)
         self.net.load_state_dict(ckpt["state"])
+        self.net.eval()
         self.threshold = ckpt["threshold"]
         self.k = ckpt.get("k", self.k)
         self.quantile = ckpt.get("quantile", self.quantile)

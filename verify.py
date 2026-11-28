@@ -19,7 +19,9 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # Verification must prove a fresh database state. Keep all generated SQLite/key
 # files outside the checkout and alive for the duration of this process only.
-_verification_data = tempfile.TemporaryDirectory(prefix="cyberguard-verify-")
+_verification_data = tempfile.TemporaryDirectory(
+    prefix="cyberguard-verify-", ignore_cleanup_errors=True
+)
 os.environ["CG_DB_PATH"] = str(
     Path(_verification_data.name) / "application-verification.sqlite"
 )
@@ -305,6 +307,18 @@ print(
     f"in {elapsed:.1f}s"
 )
 print(f"{'=' * 60}")
+
+# Dispose SQLAlchemy engine connections to unlock SQLite file on Windows before exit
+try:
+    from backend.db.models import engine
+    engine.dispose()
+except Exception:
+    pass
+
+try:
+    _verification_data.cleanup()
+except Exception:
+    pass
 
 # This script is a required startup/CI gate.  A displayed FAIL must therefore
 # also be observable by callers as a non-zero process status.

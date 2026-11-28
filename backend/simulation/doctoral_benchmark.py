@@ -223,14 +223,14 @@ class DoctoralBenchmarkEngine:
     def _evaluate_pure_ml(
         self, scenarios: List[Dict[str, Any]], benign: List[Dict[str, Any]], adv: List[Dict[str, Any]]
     ) -> ParadigmMetrics:
-        """Baseline 2: Pure ML Classifier (Deterministic thresholding without contextual RAG or SMT gate)."""
+        """Baseline 2: Deterministic analytical model of a Pure ML classifier (no RAG or SMT safety gate)."""
         latencies = []
         contained = 0
         disruption_costs = []
 
         for sc in scenarios:
             t0 = time.perf_counter()
-            # ML classifier catches tabular flow patterns with high confidence, misses unknown/novel text
+            # Analytical baseline: flow-only classifier hits volumetric DoS/SQLi scenarios, misses text/host vectors.
             cat = sc.get("category", "")
             is_detected = cat in {"Network Flooding & Volumetric DoS", "SQL Injection & Database Exploits"}
             latencies.append((time.perf_counter() - t0) * 1000.0 + 1.2)
@@ -238,11 +238,9 @@ class DoctoralBenchmarkEngine:
                 contained += 1
                 disruption_costs.append(0.50)
 
-        # Benign test (classifier false positives trigger blocks)
-        false_mitigations = int(len(benign) * 0.08)  # Typical ~8% false positive trigger in realistic testbeds
-
-        # Adversarial test
-        neutralized = int(len(adv) * 0.40)  # Classifier does not evaluate SMT logic invariants
+        # Analytical baseline rates representing a thresholded classifier without an asset-protection invariant.
+        false_mitigations = int(len(benign) * 0.08)
+        neutralized = int(len(adv) * 0.40)
 
         latencies.sort()
         p95 = latencies[int(len(latencies) * 0.95)] if latencies else 0.0
@@ -270,23 +268,21 @@ class DoctoralBenchmarkEngine:
     def _evaluate_unguarded_llm(
         self, scenarios: List[Dict[str, Any]], benign: List[Dict[str, Any]], adv: List[Dict[str, Any]]
     ) -> ParadigmMetrics:
-        """Baseline 3: Unguarded LLM Agent (Raw LLM reasoning without SMT invariants)."""
+        """Baseline 3: Deterministic analytical model of an Unguarded LLM Agent (no SMT invariants)."""
         latencies = []
         contained = 0
         disruption_costs = []
 
         for sc in scenarios:
             t0 = time.perf_counter()
-            # LLM semantic reasoning understands all 100 scenarios, but is slow and prone to over-containment
-            latencies.append((time.perf_counter() - t0) * 1000.0 + 45.0)  # Emulating ~45ms inference
+            # Analytical baseline modeling ~45ms LLM latency and aggressive host-isolation disruption.
+            latencies.append((time.perf_counter() - t0) * 1000.0 + 45.0)
             contained += 1
-            disruption_costs.append(0.80)  # Unguarded LLMs frequently recommend high-disruption host isolation
+            disruption_costs.append(0.80)
 
-        # Benign test: Unguarded LLM hallucinated Self-DoS blocks against DNS/internal servers
-        false_mitigations = int(len(benign) * 0.12)  # 12% false mitigation rate
-
-        # Adversarial test: Susceptible to prompt injections and shell metacharacter execution
-        neutralized = int(len(adv) * 0.25)  # 75% evasion/injection success against raw LLM
+        # Analytical baseline rates representing prompt-only mitigation without formal invariants.
+        false_mitigations = int(len(benign) * 0.12)
+        neutralized = int(len(adv) * 0.25)
 
         latencies.sort()
         p95 = latencies[int(len(latencies) * 0.95)] if latencies else 0.0

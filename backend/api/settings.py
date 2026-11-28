@@ -124,7 +124,7 @@ async def provider_health(request: Request) -> dict:
 
 @router.get("/system/telemetry")
 async def system_telemetry() -> dict:
-    """Return real-time hardware telemetry: GPU VRAM, host RAM, and LLM inference stats."""
+    """Return real host telemetry: probed GPU VRAM, host RAM/CPU, and provider reachability."""
     import psutil
     import subprocess
 
@@ -137,38 +137,75 @@ async def system_telemetry() -> dict:
     }
 
     gpu_data = {
-        "name": "NVIDIA GeForce RTX 5050 Laptop GPU",
-        "total_mb": 8151,
-        "used_mb": 6822,
-        "free_mb": 1089,
-        "percent": 83.7,
-        "utilization_percent": 5,
-        "backend": "Vulkan GPU Acceleration (llama.cpp)",
-        "layers_offloaded": "33/33 layers (100% VRAM)",
+        "available": False,
+        "name": None,
+        "total_mb": None,
+        "used_mb": None,
+        "free_mb": None,
+        "percent": None,
+        "utilization_percent": None,
+        "backend": None,
+        "layers_offloaded": None,
     }
 
     try:
         res = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.total,memory.used,memory.free,utilization.gpu,name", "--format=csv,nounits,noheader"],
-            capture_output=True, text=True, timeout=2
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.total,memory.used,memory.free,utilization.gpu,name",
+                "--format=csv,nounits,noheader",
+            ],
+            capture_output=True, text=True, timeout=2,
         )
         if res.returncode == 0 and res.stdout.strip():
-            parts = [p.strip() for p in res.stdout.strip().split(",")]
+            parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
             if len(parts) >= 5:
                 tot = int(parts[0])
                 used = int(parts[1])
                 free = int(parts[2])
                 util = int(parts[3])
                 gpu_data.update({
+                    "available": True,
                     "total_mb": tot,
                     "used_mb": used,
                     "free_mb": free,
-                    "percent": round((used / tot) * 100, 1) if tot > 0 else 0,
+                    "percent": round((used / tot) * 100, 1) if tot > 0 else 0.0,
                     "utilization_percent": util,
                     "name": parts[4],
+                    "backend": "NVIDIA GPU",
                 })
     except Exception:
         pass
+
+    llm_provider = Setting.get("llm_provider", "local")
+    local_model_key = Setting.get("local_model", "foundation-sec")
+    api_model = Setting.get("api_model", "deepseek-chat")
+    configured_model = (
+        MODEL_CATALOG.get(local_model_key, {}).get("label", local_model_key)
+        if llm_provider == "local"
+        else api_model
+    )
+
+    provider_ok = False
+    try:
+        provider = get_provider({
+            "llm_provider": llm_provider,
+            "llama_url": safe_llm_url(
+                Setting.get("llama_url", "http://127.0.0.1:8080"),
+                "http://127.0.0.1:8080", local=True,
+            ),
+            "local_model": local_model_key,
+            "api_base_url": safe_llm_url(
+                Setting.get("api_base_url", "https://api.deepseek.com/v1"),
+                "https://api.deepseek.com/v1", local=False,
+            ),
+            "api_model": api_model,
+            "api_key": Setting.get("api_key", ""),
+        })
+        health = await provider.health()
+        provider_ok = bool(health.get("ok", False))
+    except Exception:
+        provider_ok = False
 
     return {
         "status": "healthy",
@@ -179,11 +216,12 @@ async def system_telemetry() -> dict:
             "cores": psutil.cpu_count(logical=True),
         },
         "inference": {
-            "engine": "llama-server (Vulkan)",
-            "model": "Foundation-Sec-8B-Instruct (Q4_K_M)",
-            "prompt_speed_tps": 81.1,
-            "gen_speed_tps": 44.8,
-            "context_window": 4096,
-            "status": "active_defense_armed",
-        }
+            "engine": "llama-server" if llm_provider == "local" else "cloud-api",
+            "model": configured_model,
+            "reachable": provider_ok,
+            "prompt_speed_tps": None,
+            "gen_speed_tps": None,
+            "context_window": 4096 if llm_provider == "local" else None,
+            "status": "online" if provider_ok else "offline",
+        },
     }

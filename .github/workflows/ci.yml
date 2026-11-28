@@ -1,0 +1,94 @@
+name: verification
+
+"on":
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-audit:
+    name: Test, Verification & Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHONHASHSEED: "0"
+      OMP_NUM_THREADS: "2"
+      CG_DB_PATH: ${{ runner.temp }}/cyberguard-ci.sqlite
+      CG_ENV: development
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-constraints.txt
+
+      - name: Install exact version-constrained dependencies
+        run: python -m pip install --requirement requirements-dev.txt
+
+      - name: Verify dependency consistency
+        run: python -m pip check
+
+      - name: Regenerate and validate committed deterministic fixture
+        run: |
+          python -m cyberguard.datasets.generate_sample --check
+          python -c "from backend.config import BASE_DIR; from backend.detection.integrity import validate_dataset_manifest; items = validate_dataset_manifest(BASE_DIR / 'cyberguard/datasets/manifest.json', BASE_DIR); assert len(items) == 1 and items[0]['training_approved'] is False"
+
+      - name: Validate active artifact manifest without promotion
+        run: |
+          python -c "from backend.detection.bundles import resolve_active_bundle_dir; from backend.detection.integrity import validate_artifact_bundle; item = validate_artifact_bundle(resolve_active_bundle_dir()); assert item['production_approved'] is False and item['evaluation_only'] is True"
+
+      - name: Validate ATT&CK snapshot and initialize isolated index
+        run: |
+          python -c "import json, os; from pathlib import Path; from backend.mitre.verification import verify_snapshot_index; result = verify_snapshot_index(Path(os.environ['RUNNER_TEMP']) / 'cyberguard-mitre-ci.sqlite'); assert result['technique_count'] > 0 and result['known_technique'] == 'T1498'; print(json.dumps(result, sort_keys=True))"
+          test -z "$(find . -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -not -path './data/cyberguard.db' -print -quit)"
+
+      - name: Validate independent-data intake and report contracts with fixtures only
+        run: python -m pytest -q tests/test_evaluation_intake.py tests/test_evaluation_report.py
+
+      - name: Run complete test suite (558+ tests)
+        run: python -m pytest -v
+
+      - name: Run repository module verification gate
+        run: python verify.py
+
+      - name: Check Python syntax and byte-compilation
+        run: python -m compileall -q backend cyberguard tests verify.py
+
+      - name: Set up Node.js for frontend JavaScript verification
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JavaScript syntax
+        run: |
+          for file in frontend/js/*.js; do
+            node --check "$file"
+          done
+
+      - name: Check shell script syntax
+        run: bash -n run.sh run.bash
+
+      - name: Run Bandit security scanner
+        run: |
+          python -m bandit -r backend cyberguard -x '*/tests/*' --exit-zero -f txt
+          python -m bandit -r backend cyberguard -x '*/tests/*' -lll -f txt
+
+      - name: Audit dependencies for known vulnerabilities
+        continue-on-error: true
+        run: python -m pip_audit --local --progress-spinner off

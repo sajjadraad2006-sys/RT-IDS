@@ -335,11 +335,11 @@ window.CG = window.CG || {};
     API.mode === "live"
       ? tryFetch("/api/settings/system/telemetry")
       : Promise.resolve({
-          status: "healthy",
-          gpu: { name: "NVIDIA GeForce RTX 5050 Laptop GPU", total_mb: 8151, used_mb: 6822, percent: 83.7, utilization_percent: 5 },
-          ram: { total_gb: 16.0, used_gb: 12.4, percent: 77.5 },
-          cpu: { percent: 12.0, cores: 16 },
-          inference: { engine: "llama-server (Vulkan)", model: "Foundation-Sec-8B (Q4_K_M)", prompt_speed_tps: 81.1, gen_speed_tps: 44.8, status: "active_defense_armed" }
+          status: "demo",
+          gpu: { available: false, name: null, total_mb: null, used_mb: null, percent: null, utilization_percent: null },
+          ram: null,
+          cpu: null,
+          inference: { engine: "demo", model: "simulated", reachable: false, prompt_speed_tps: null, gen_speed_tps: null, status: "demo" }
         });
 
   API.decisionQueue = () =>

@@ -68,19 +68,19 @@
       <button class="provider-badge" id="provider-badge" title="Configure AI Provider & Hardware">
         <span class="dot dot-ok pulse" id="provider-dot"></span>
         <div class="provider-badge-content">
-          <strong class="mono text-cyan" id="provider-title">RTX 5050 · Foundation-Sec-8B</strong>
-          <span class="text-xs text-muted" id="provider-label" style="display:block;">Vulkan GPU · 44.8 t/s · Defense Armed</span>
+          <strong class="mono text-cyan" id="provider-title">Checking AI Provider…</strong>
+          <span class="text-xs text-muted" id="provider-label" style="display:block;">Probing runtime status…</span>
         </div>
         <svg class="chev"><use href="#i-chev"/></svg>
       </button>
-      <div class="sys-line"><span class="dot dot-ok" id="engine-dot"></span><span id="engine-status">Autonomous Containment Armed</span></div>
+      <div class="sys-line"><span class="dot dot-warn" id="engine-dot"></span><span id="engine-status">Checking pipeline…</span></div>
     </div>
   </aside>
 
   <!-- ═══ Main Content ═══ -->
   <main class="main">
-    <div class="operational-banner mode-production" id="operational-banner" role="status">
-      <strong>CyberGuard Active AI Defense Armed</strong> · RTX 5050 Laptop GPU Accelerated (Vulkan) · MITRE ATT&amp;CK &amp; D3FEND RAG Grounded · Autonomous Containment Ready
+    <div class="operational-banner mode-eval" id="operational-banner" role="status">
+      Checking active model bundle and operational mode…
     </div>
     <!-- ── Dashboard ── -->
     <section class="view is-active" id="view-dashboard">
@@ -264,7 +264,7 @@
                   <span class="engine-card-icon">🧠</span>
                   <div class="engine-card-info">
                     <span class="engine-name">Deep Neural AI</span>
-                    <span class="engine-meta">RTX 5050 · Foundation-Sec</span>
+                    <span class="engine-meta">Local LLM · Configured Model</span>
                   </div>
                 </button>
               </div>
@@ -621,19 +621,19 @@
         <h2 class="panel-title">System Resources & Hardware Telemetry</h2>
         <div class="meters" style="margin-top:var(--s4)">
           <div>
-            <div class="meter-head"><span>NVIDIA RTX 5050 VRAM</span><span class="mono" id="meter-vram-val">Loading...</span></div>
+            <div class="meter-head"><span>GPU Telemetry</span><span class="mono" id="meter-vram-val">Loading...</span></div>
             <div class="meter-track"><div class="meter-fill fill-cyan" id="meter-vram" style="width:0%"></div></div>
-            <small class="meter-hint" id="meter-vram-hint">Active dedicated GPU VRAM (Vulkan)</small>
+            <small class="meter-hint" id="meter-vram-hint">Probing GPU availability…</small>
           </div>
           <div>
             <div class="meter-head"><span>Host System RAM</span><span class="mono" id="meter-ram-val">Loading...</span></div>
             <div class="meter-track"><div class="meter-fill fill-blue" id="meter-ram" style="width:0%"></div></div>
-            <small class="meter-hint" id="meter-ram-hint">Physical RAM actively allocated on host</small>
+            <small class="meter-ram-hint" id="meter-ram-hint">Physical RAM actively allocated on host</small>
           </div>
           <div>
-            <div class="meter-head"><span>Inference Acceleration</span><span class="mono" id="meter-compute-val">Loading...</span></div>
+            <div class="meter-head"><span>Inference Provider</span><span class="mono" id="meter-compute-val">Loading...</span></div>
             <div class="meter-track"><div class="meter-fill fill-green" id="meter-compute" style="width:0%"></div></div>
-            <small class="meter-hint" id="meter-compute-hint">Foundation-Sec-8B · llama-server Vulkan</small>
+            <small class="meter-hint" id="meter-compute-hint">Probing LLM inference status…</small>
           </div>
         </div>
       </div>

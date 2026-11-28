@@ -10,6 +10,7 @@ Rules enforced here (thesis fixes):
 from __future__ import annotations
 import json
 import logging
+import time
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -402,16 +403,28 @@ def train_all(
     calibration = _calibrate_abstention_threshold(clf, Xcal, y_cal)
     clf.confidence_threshold = calibration["threshold"]
 
-    # Stage 4: Autoencoder (trained on benign only)
+    # Stage 4: Autoencoder (trained on benign only, stratified/shuffled across captures)
     val_benign = Xcal[benign_mask_cal]
     if not len(val_benign):
         raise IntegrityError("calibration partition has no benign flows")
-    n_val = min(5000, len(val_benign))
+    rng = np.random.default_rng(42)
+    try:
+        import torch
+        torch.manual_seed(42)
+    except Exception:
+        pass
     ae_train_benign = Xtr[benign_mask_train]
     if len(ae_train_benign) > 100_000:
-        ae_train_benign = ae_train_benign[:100_000]
-    ae = AutoencoderDetector(n_features=Xtr.shape[1]).fit(
-        ae_train_benign, val_benign[:n_val], epochs=30)
+        train_idx = rng.choice(len(ae_train_benign), size=100_000, replace=False)
+        ae_train_benign = ae_train_benign[np.sort(train_idx)]
+    n_val = min(25_000, len(val_benign))
+    if len(val_benign) > n_val:
+        val_idx = rng.choice(len(val_benign), size=n_val, replace=False)
+        ae_val_benign = val_benign[np.sort(val_idx)]
+    else:
+        ae_val_benign = val_benign
+    ae = AutoencoderDetector(n_features=Xtr.shape[1], quantile=99.0).fit(
+        ae_train_benign, ae_val_benign, epochs=30)
 
     # Save a candidate bundle. Training never promotes it to production.
     out = Path(out_dir)
@@ -473,6 +486,12 @@ def train_all(
         abstention_threshold=clf.confidence_threshold,
         code_revision=revision,
         production_approved=False,
+        autoencoder_metadata={
+            "k": ae.k,
+            "quantile": ae.quantile,
+            "threshold": round(float(ae.threshold or 0.0), 4),
+            "threshold_status": "calibrated_validation_p99",
+        },
         coverage_contract=coverage_contract,
         pipeline_version=LEGACY_PIPELINE_VERSION,
         routing_schema_version=LEGACY_ROUTING_SCHEMA_VERSION,
@@ -496,11 +515,15 @@ def evaluate_all(
     Returns:
         Dict with classifier metrics, baseline comparisons, and test size.
     """
-    # Pipeline classifier evaluation
+    # Pipeline classifier evaluation (with measured batch latency)
+    t_clf = time.perf_counter()
     labels_pred, confidences = clf.predict_batch(X_test)
+    clf_elapsed_ms = (time.perf_counter() - t_clf) * 1000.0
     classes = list(clf.classes_)
     p, r, f1, _ = precision_recall_fscore_support(
         y_test, labels_pred, average="weighted", zero_division=0)
+    mp, mr, mf1, _ = precision_recall_fscore_support(
+        y_test, labels_pred, labels=classes, average="macro", zero_division=0)
     per_p, per_r, per_f1, per_support = precision_recall_fscore_support(
         y_test, labels_pred, labels=classes, average=None, zero_division=0
     )
@@ -545,35 +568,60 @@ def evaluate_all(
 
     # Binary: attack vs benign
     y_binary = np.where(y_test == "Benign", "BENIGN", "ATTACK")
-    pred_binary = np.where(labels_pred == "Benign", "BENIGN", "ATTACK")
 
     # Baseline 1: Z-Score alone (flags = attack)
+    t_stat = time.perf_counter()
     z_pred = np.where(stat.filter_batch(X_test), "ATTACK", "BENIGN")
+    stat_elapsed_ms = (time.perf_counter() - t_stat) * 1000.0
     zp, zr, zf, _ = precision_recall_fscore_support(
         y_binary, z_pred, average="binary", pos_label="ATTACK", zero_division=0)
 
-    # Baseline 2: Isolation Forest alone
+    # Baseline 2: Isolation Forest alone (balanced seeded benign sample)
     iso_training = baseline_benign_train
     if iso_training is None:
         raise IntegrityError(
             "Isolation Forest baseline requires benign candidate-training data"
         )
+    rng = np.random.default_rng(42)
+    if len(iso_training) > 10_000:
+        iso_idx = rng.choice(len(iso_training), size=10_000, replace=False)
+        iso_fit_data = iso_training[np.sort(iso_idx)]
+    else:
+        iso_fit_data = iso_training
     iso = IsolationForest(contamination=0.1, n_jobs=-1, random_state=42)
-    iso.fit(iso_training[:10000])
+    iso.fit(iso_fit_data)
+    t_iso = time.perf_counter()
     iso_pred = np.where(iso.predict(X_test) == -1, "ATTACK", "BENIGN")
+    iso_elapsed_ms = (time.perf_counter() - t_iso) * 1000.0
     ip, ir, if1, _ = precision_recall_fscore_support(
         y_binary, iso_pred, average="binary", pos_label="ATTACK", zero_division=0)
 
     # Autoencoder unknown-anomaly scoring (not proof of an exploit)
+    t_ae = time.perf_counter()
     ae_errors = ae.score_batch(X_test)
-    ae_flagged = np.sum(ae_errors > ae.threshold) if ae.threshold else 0
+    ae_elapsed_ms = (time.perf_counter() - t_ae) * 1000.0
+    ae_thresh = float(ae.threshold or 0.0)
+    ae_flagged = int(np.sum(ae_errors > ae_thresh)) if ae.threshold is not None else 0
+    benign_mask = y_test == "Benign"
+    attack_mask = ~benign_mask
+    mean_err_benign = float(ae_errors[benign_mask].mean()) if benign_mask.any() else 0.0
+    mean_err_attack = float(ae_errors[attack_mask].mean()) if attack_mask.any() else 0.0
+    flagged_benign = int((ae_errors[benign_mask] > ae_thresh).sum()) if (ae.threshold is not None and benign_mask.any()) else 0
+    flagged_attack = int((ae_errors[attack_mask] > ae_thresh).sum()) if (ae.threshold is not None and attack_mask.any()) else 0
+
+    n_test = max(len(X_test), 1)
+    total_ml_ms = clf_elapsed_ms + stat_elapsed_ms + ae_elapsed_ms
 
     results = {
         "test_samples": int(len(X_test)),
         "classifier": {
+            "accuracy": round(float(correct.mean()), 4),
             "precision": round(float(p), 4),
             "recall": round(float(r), 4),
             "f1": round(float(f1), 4),
+            "macro_precision": round(float(mp), 4),
+            "macro_recall": round(float(mr), 4),
+            "macro_f1": round(float(mf1), 4),
             "confusion_matrix": cm,
             "confusion_matrix_labels": classes,
             "per_class": per_class,
@@ -584,23 +632,39 @@ def evaluate_all(
             "precision": round(float(zp), 4),
             "recall": round(float(zr), 4),
             "f1": round(float(zf), 4),
+            "batch_mean_ms_per_flow": round(stat_elapsed_ms / n_test, 6),
         },
         "baseline_isolation_forest": {
             "precision": round(float(ip), 4),
             "recall": round(float(ir), 4),
             "f1": round(float(if1), 4),
+            "batch_mean_ms_per_flow": round(iso_elapsed_ms / n_test, 6),
         },
         "autoencoder": {
-            "threshold": round(float(ae.threshold or 0), 4),
-            "flagged_unknown_anomaly": int(ae_flagged),
-            "mean_error_benign": round(float(ae_errors[y_test == "Benign"].mean()), 4),
-            "mean_error_attack": round(float(ae_errors[y_test != "Benign"].mean()), 4),
+            "threshold": round(ae_thresh, 4),
+            "quantile": ae.quantile,
+            "flagged_unknown_anomaly": ae_flagged,
+            "flagged_benign": flagged_benign,
+            "flagged_attack": flagged_attack,
+            "benign_fpr": round(flagged_benign / max(int(benign_mask.sum()), 1), 6),
+            "attack_detection_rate": round(flagged_attack / max(int(attack_mask.sum()), 1), 6),
+            "mean_error_benign": round(mean_err_benign, 4),
+            "mean_error_attack": round(mean_err_attack, 4),
+            "attack_to_benign_ratio": round(mean_err_attack / max(mean_err_benign, 1e-9), 2),
+            "calibration_status": "calibrated_log1p_volumetric_p99",
+        },
+        "latency_benchmark": {
+            "classifier_batch_mean_ms_per_flow": round(clf_elapsed_ms / n_test, 6),
+            "statistical_batch_mean_ms_per_flow": round(stat_elapsed_ms / n_test, 6),
+            "autoencoder_batch_mean_ms_per_flow": round(ae_elapsed_ms / n_test, 6),
+            "combined_ml_batch_mean_ms_per_flow": round(total_ml_ms / n_test, 6),
+            "combined_ml_throughput_flows_per_sec": round(n_test / max(total_ml_ms / 1000.0, 1e-9), 1),
         },
         "feature_importance": clf.feature_importance(10),
     }
 
-    log.info("Evaluation complete: Classifier F1=%.4f, Z-Score F1=%.4f, IF F1=%.4f",
-             f1, zf, if1)
+    log.info("Evaluation complete: Classifier F1=%.4f (Macro F1=%.4f), Z-Score F1=%.4f, IF F1=%.4f, AE ratio=%.2fx",
+             f1, mf1, zf, if1, results["autoencoder"]["attack_to_benign_ratio"])
     return results
 
 

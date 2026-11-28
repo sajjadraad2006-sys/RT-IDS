@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use CyberGuard (RT-IDS) in your research or wish to cite it, please use the following citation metadata."
+title: "CyberGuard — Hybrid Real-Time Intrusion Detection & Guarded Autonomous Containment System (RT-IDS)"
+abstract: "An open-source, hybrid intrusion detection and defensive containment system integrating 32-feature microsecond network flow extraction, hardware-accelerated machine learning (XGBoost CUDA), deep unsupervised autoencoder anomaly detection, Suricata EVE telemetry correlation, and formally verified neuro-symbolic safety containment gates."
+authors:
+  - family-names: "Abdul-Sahib"
+    given-names: "Sajjad Raad"
+    email: "sajjadraad2006@gmail.com"
+    affiliation: "University of Basrah, College of Engineering, Department of Mechatronics Engineering"
+  - family-names: "Talib"
+    given-names: "Haidar Dhafir"
+    affiliation: "University of Basrah, College of Engineering, Department of Mechatronics Engineering"
+  - family-names: "Abdul-Amir"
+    given-names: "Sajjad Laith"
+    affiliation: "University of Basrah, College of Engineering, Department of Mechatronics Engineering"
+date-released: 2026-09-06
+repository-code: "https://github.com/sajjadraad2006-sys/RT-IDS"
+license: "MIT"
+keywords:
+  - "intrusion-detection"
+  - "network-security"
+  - "machine-learning"
+  - "xgboost"
+  - "suricata"
+  - "cicids2017"
+  - "autonomous-containment"
+  - "formal-verification"
+  - "real-time-detection"

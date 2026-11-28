@@ -36,8 +36,12 @@ if __name__ == "__main__":
     )
     
     elapsed = time.time() - t0
+    clf_metrics = results.get("classifier", {})
+    ae_metrics = results.get("autoencoder", {})
     print(f"\n=== Training Complete in {elapsed:.1f}s ===")
-    print(f"F1 (weighted): {results.get('classifier', {}).get('f1_weighted', 'N/A')}")
-    print(f"Precision:     {results.get('classifier', {}).get('precision_weighted', 'N/A')}")
-    print(f"Recall:        {results.get('classifier', {}).get('recall_weighted', 'N/A')}")
-    print(f"Classes:       {results.get('classes', [])}")
+    print(f"F1 (weighted): {clf_metrics.get('f1', 'N/A')}")
+    print(f"Macro F1:      {clf_metrics.get('macro_f1', 'N/A')}")
+    print(f"Precision:     {clf_metrics.get('precision', 'N/A')}")
+    print(f"Recall:        {clf_metrics.get('recall', 'N/A')}")
+    print(f"Classes:       {clf_metrics.get('confusion_matrix_labels', [])}")
+    print(f"AE threshold:  {ae_metrics.get('threshold', 'N/A')} (ratio={ae_metrics.get('attack_to_benign_ratio', 'N/A')}x)")

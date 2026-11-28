@@ -536,3 +536,18 @@ def test_export_alerts_csv_endpoint():
     res = client.get("/api/detect/export")
     assert res.status_code == 200
     assert "text/csv" in res.headers.get("content-type", "")
+
+
+def test_health_and_telemetry_report_honest_evaluation_state():
+    health = client.get("/api/detect/health").json()
+    assert health["ready"] is True
+    assert health["production_approved"] is False
+    assert health["evaluation_only"] is True
+    assert health["operational_mode"] == "evaluation_only"
+    assert health["active_defense_status"] == "simulation_only"
+
+    telem = client.get("/api/settings/system/telemetry").json()
+    assert isinstance(telem["gpu"]["available"], bool)
+    if not telem["gpu"]["available"]:
+        assert telem["gpu"]["name"] is None
+    assert isinstance(telem["inference"]["reachable"], bool)

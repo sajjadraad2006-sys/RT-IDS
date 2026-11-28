@@ -137,26 +137,36 @@ window.CG = window.CG || {};
 
   /* Histogram — autoencoder anomaly scores vs threshold */
   function histogram(container, values, threshold) {
+    if (!values || !values.length) {
+      container.innerHTML = '<div class="empty-msg">No anomaly scores recorded yet.</div>';
+      return;
+    }
     const W = 400, H = 170, padX = 8, padB = 20, padT = 12;
     const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Anomaly score distribution" });
     const bins = new Array(18).fill(0);
-    const maxV = Math.max(...values, threshold * 1.15, 0.001);
+    const thr = Number(threshold) > 0 ? Number(threshold) : Math.max(...values, 0.001);
+    const maxV = Math.max(...values, thr * 1.15, 0.001);
     values.forEach((v) => { bins[Math.min(bins.length - 1, Math.floor((v / maxV) * bins.length))]++; });
     const maxB = Math.max(...bins, 1);
     const iw = W - padX * 2, ih = H - padT - padB;
     const bw = iw / bins.length;
     bins.forEach((b, i) => {
       const h = (b / maxB) * ih;
-      const over = ((i + 0.5) / bins.length) * maxV > threshold;
+      const over = ((i + 0.5) / bins.length) * maxV > thr;
       el("rect", {
         x: padX + i * bw + 1, y: padT + ih - h, width: Math.max(bw - 2, 1), height: Math.max(h, 1),
         rx: "2", fill: over ? "#E97366" : "#4FB9C9", opacity: over ? "0.9" : "0.65",
       }, svg);
     });
-    const tx = padX + (threshold / maxV) * iw;
+    const tx = padX + (thr / maxV) * iw;
     el("line", { x1: tx, y1: padT, x2: tx, y2: padT + ih, stroke: "#EAC26B", "stroke-width": "1.5", "stroke-dasharray": "4 3" }, svg);
-    const lbl = el("text", { x: tx + 4, y: padT + 10, class: "bar-label", "font-size": "9" }, svg);
-    lbl.textContent = `threshold (k·σ) = ${threshold}`;
+    const alignRight = tx > W * 0.7;
+    const lbl = el("text", {
+      x: alignRight ? tx - 4 : tx + 4, y: padT + 10,
+      "text-anchor": alignRight ? "end" : "start",
+      class: "bar-label", "font-size": "9",
+    }, svg);
+    lbl.textContent = `threshold = ${thr.toFixed(4).replace(/\.?0+$/, "")}`;
     mount(container, svg, [["benign error", "#4FB9C9"], ["unknown anomaly", "#E97366"], ["threshold", "#EAC26B"]]);
   }
 

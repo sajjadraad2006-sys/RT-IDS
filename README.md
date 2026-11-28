@@ -1,215 +1,165 @@
-# CyberGuard: Hybrid Real-Time Intrusion Detection & Guarded Autonomous Containment System (RT-IDS)
+# CyberGuard — Hybrid Real-Time Intrusion Detection & Guarded Containment (RT-IDS)
 
-[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-Deep%20Autoencoder-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![XGBoost](https://img.shields.io/badge/XGBoost-CUDA%20Accelerated-EB5424?logo=nvidia&logoColor=white)](https://xgboost.readthedocs.io/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Async%20Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Suricata](https://img.shields.io/badge/Suricata-EVE%20Bridge-D73A49?logo=suricata&logoColor=white)](https://suricata.io/)
-[![MITRE ATT&CK](https://img.shields.io/badge/MITRE-ATT%26CK%20v19-B22222)](https://attack.mitre.org/)
-[![Tests](https://img.shields.io/badge/Tests-558%2B%20Passed-brightgreen)](tests/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+**University of Basrah — College of Engineering — Department of Mechatronics Engineering**
 
-**CyberGuard** is an industrial-grade, hybrid **Real-Time Network Intrusion Detection System (RT-IDS)** and defensive containment engine developed at the **University of Basrah, College of Engineering, Department of Mechatronics Engineering**. It integrates high-throughput packet flow extraction, hardware-accelerated machine learning (NVIDIA CUDA), deep unsupervised anomaly detection, signature-based EVE telemetry, and guarded multi-actuator containment into a deterministic defensive pipeline.
-
-Unlike brittle legacy IDS designs or naive LLM-based wrappers, CyberGuard separates deterministic low-latency mathematical detection (< 5ms) from advisory semantic triage. Critical network actions are formally governed by deterministic policy safety gates with cryptographic proof certificates and strict Two-Person Rule authorization.
+CyberGuard (RT-IDS) is an offline-first, hybrid intrusion detection and guarded security analysis platform. It combines a 4-stage network flow detection pipeline (schema/normalization, statistical Z-score evidence, GPU/CPU XGBoost multi-class classification, and a PyTorch autoencoder for unknown-anomaly detection), Suricata EVE ingestion, local MITRE ATT&CK / D3FEND / KEV / EPSS / OSV context, advisory LLM reasoning, and a formally checked `simulation`-by-default response gate.
 
 ---
 
-## 🏛️ System Architecture
+## Architecture Overview
 
-CyberGuard processes live network traffic through a 5-tier **Defense-in-Depth** pipeline:
+1. **Detection Pipeline v2 ([`backend/detection/`](backend/detection/))**
+   - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Validates 32 canonical flow features (`FlowSchemaValidator`, fail-closed on unsupported or malformed rows). `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on 9 heavy-tailed volumetric flow features (`VOLUMETRIC_INDICES`), followed by `StandardScaler` standardization and `[-50, 50]` clipping.
+   - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost model evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
+   - **Stage 3 — Statistical Evidence ([`statistical.py`](backend/detection/statistical.py)):** Benign-fitted Z-score deviation evidence (`threshold=3.0`). Discrete protocol flags with zero training variance clamp safely to zero rather than poisoning scores; Z-score evidence never short-circuits known-attack classification.
+   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Symmetric PyTorch autoencoder (`N -> 64 -> 32 -> 16 -> 32 -> 64 -> N`) trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
+   - **Deterministic Routing ([`router.py`](backend/detection/router.py)):** Routes each flow explicitly to known attack, unknown-anomaly review, or benign observation without silently dropping low-confidence rows.
 
-```text
-       ┌────────────────────────────────────────────────────────┐
-       │     LIVE NETWORK TRAFFIC / SURICATA EVE LOGS STREAM    │
-       └──────────────────────────┬─────────────────────────────┘
-                                  │
-                                  ▼
-       ┌────────────────────────────────────────────────────────┐
-       │   STAGE 1: 32-Feature Flow Extractor (Microsecond)     │
-       │   [Flow Rates, TCP Flags, IAT Stats, Window Scales]    │
-       └──────────────────────────┬─────────────────────────────┘
-                                  │
-                                  ▼
-       ┌────────────────────────────────────────────────────────┐
-       │   STAGE 2: Statistical Filter & Robust Normalizer      │
-       │   [Z-Score Outlier Rejection, Log1p Volumetric Scale]  │
-       └──────────────────────────┬─────────────────────────────┘
-                                  │
-                                  ▼
-       ┌────────────────────────────────────────────────────────┐
-       │   STAGE 3: Multi-Class Classifier (XGBoost CUDA)       │
-       │   [DDoS, DoS, BruteForce, PortScan, Infiltration, ...] │
-       └──────────────────────────┬─────────────────────────────┘
-                                  │
-                                  ▼
-       ┌────────────────────────────────────────────────────────┐
-       │   STAGE 4: Deep Autoencoder (PyTorch Bottleneck AE)     │
-       │   [Unsupervised Reconstruction Error for Zero-Days]   │
-       └──────────────────────────┬─────────────────────────────┘
-                                  │
-                                  ▼
-       ┌────────────────────────────────────────────────────────┐
-       │   STAGE 5: Guarded Containment & Semantic Triage       │
-       │   - Deterministic Router (V2 Routing Parity)           │
-       │   - Advisory LLM Reasoning & MITRE ATT&CK v19 Mapping  │
-       │   - Guarded Actuators (Firewall, Process Kill, Drop)   │
-       │   - SMT Safety Verifier & Two-Person Cryptographic Sign│
-       └────────────────────────────────────────────────────────┘
+2. **Ingestion & Evidence Sources**
+   - **Flow Record Uploads (`POST /api/detect/upload`):** Supports `.csv`, `.tsv`, `.json`, `.ndjson`, and `.jsonl` (enforcing duplicate JSON key checks and row/byte bounds).
+   - **Suricata EVE Bridge (`POST /api/events/suricata/*`):** Bounded EVE ingestion (`cyberguard-security-event-v1`) with strict ATT&CK rule metadata provenance (`docs/SURICATA_EVIDENCE_BRIDGE.md`).
+   - **Live Sniffer Worker ([`live_sniffer.py`](backend/detection/live_sniffer.py), [`live_worker.py`](backend/detection/live_worker.py)):** Optional live capture worker under `/api/detect/live/*`; refuses autonomous containment unless the active bundle is `production_approved=true`.
+   - **Future Adapter:** Zeek `conn.log` JSON schema specification ([`docs/LIVE_INGESTION_DESIGN.md`](docs/LIVE_INGESTION_DESIGN.md)) — design only, not yet implemented.
+
+3. **Security Knowledge, Safety Gate & Advisory Response**
+   - **Local Knowledge Graph ([`backend/mitre/`](backend/mitre/), [`backend/intelligence/`](backend/intelligence/)):** Synchronized Enterprise ATT&CK v19.1 (`enterprise-attack-v19.1.json`, 697 active techniques), D3FEND v1.5.0 (272 defensive techniques, 4,154 inferred relationships), plus CISA KEV, FIRST EPSS, and OSV caches.
+   - **Advisory Reasoning ([`backend/decision/`](backend/decision/), [`backend/llm/`](backend/llm/)):** Constrained JSON schema over bounded Smart Logs (`Foundation-Sec-8B` / `RedSage-8B` via local `llama-server` or remote OpenAI-compatible API) with deterministic policy fallback.
+   - **Formally Verified Actuator Gate ([`backend/safety/formal_verifier.py`](backend/safety/formal_verifier.py), [`backend/actuators/router.py`](backend/actuators/router.py)):** Enforces safety invariants ($I_1$ protected hosts/services, $I_2$ IP/target sanitization, $I_3$ bounded TTL, $I_4$ Two-Person authorization), defaults to `simulation` mode with HMAC-SHA256 rollback receipts, and blocks live enforcement whenever the loaded bundle is `evaluation_only`.
+
+---
+
+## Model Bundles & Honest Verification State
+
+CyberGuard separates committed fallback fixtures from full-dataset candidate bundles ([`backend/detection/bundles.py`](backend/detection/bundles.py), [`backend/detection/integrity.py`](backend/detection/integrity.py)):
+
+| Bundle Path | Scope & Status | Notes |
+|---|---|---|
+| [`data/models/trained/`](data/models/trained/) | 4 classes (`Benign`, `Bot`, `DDoS`, `PortScan`), `production_approved: false` | Committed legacy synthetic-shape fallback bundle used when `data/models/active_bundle.json` is absent (default on fresh clones). |
+| [`data/models/candidate_cicids2017/`](data/models/candidate_cicids2017/) | 8 classes (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`), `production_approved: false` (`evaluation_only: true`) | Jointly trained on the full 2.83M CICIDS2017 capture set with unified `Normalizer(log_transform_skewed=True)`. Activate locally via `data/models/active_bundle.json` (gitignored). |
+
+Promotion to `production_approved: true` requires separate independent intake & shadow validation under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md) and explicit promotion via `backend/detection/promote.py`.
+
+---
+
+## Measured CICIDS2017 Candidate Benchmark (`candidate_cicids2017`)
+
+Trained via `python scripts/train_cicids2017.py` on the verified 8-CSV CICIDS2017 dataset:
+
+- **Dataset Deduplication & Capture-Disjoint Split (`split` in [`metrics.json`](data/models/candidate_cicids2017/metrics.json)):**
+  - Raw records: `2,830,743` -> after near/exact feature-only deduplication: `2,096,811` rows (`733,932` duplicates removed).
+  - Capture-disjoint partitions: **Train** `1,292,227` · **Calibration** `397,921` · **Held-out Test** `406,663`.
+
+### 1. Stage-Level ML Results (Held-Out Test Partition, `N = 406,663`)
+
+| Detector / Component | Weighted F1 | Macro F1 | Precision | Recall | Batch Latency (ms/flow) | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| **XGBoost Classifier** | **0.9854** | **0.6891** | **0.9877** | **0.9848** | `0.001917` | Accuracy `0.9848`, 10-bin ECE `0.012694` |
+| **Statistical Z-Score** (`k=3.0`) | `0.6503` | — | `0.7149` | `0.5965` | `0.000508` | Unsupervised anomaly evidence only |
+| **Isolation Forest Baseline** (`n=10,000` sample) | `0.6683` | — | `0.7685` | `0.5912` | `0.002787` | Classical unsupervised baseline |
+| **Deep Autoencoder (OOD)** | — | — | — | — | `0.000246` | Mean Benign err `0.0727` vs Attack err `1.9871` (**27.33x ratio**) |
+
+- **Autoencoder OOD Calibration:** Empirical `99.0`th validation percentile threshold = `0.9745`. On held-out test flows: benign false-positive rate = `0.92%` (`3,173 / 344,984`), unknown-anomaly detection rate across held-out attack rows = `50.72%` (`31,281 / 61,679`).
+- **Combined Vectorized ML Inference:** `0.002671 ms/flow` (`374,458.8 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
+
+### 2. Per-Class XGBoost Classifier Breakdown (Capture-Disjoint Test)
+
+| Class | Precision | Recall | F1 | PR-AUC | Test Support |
+|---|---:|---:|---:|---:|---:|
+| `Benign` | `0.9872` | `0.9991` | **0.9931** | `0.9998` | `344,984` |
+| `DDoS` | `0.9997` | `0.9979` | **0.9988** | `0.9991` | `23,418` |
+| `BruteForce` | `0.9959` | `0.9938` | **0.9948** | `1.0000` | `1,453` |
+| `DoS` | `0.9977` | `0.8448` | **0.9149** | `0.9912` | `36,190` |
+| `Infiltration` | `0.8571` | `0.8571` | **0.8571** | `0.8651` | `7` |
+| `WebAttack` | `0.3584` | `0.5794` | **0.4429** | `0.4402` | `107` |
+| `PortScan` | `0.1901` | `0.8517` | **0.3108** | `0.7663` | `391` |
+| `Bot` | `0.0000` | `0.0000` | **0.0000** | `0.0053` | `113` |
+
+> **Transparency note:** Under strict capture-group separation (`Friday-WorkingHours-Morning` holds only `113` unique Botnet ARES test rows and other small capture-specific minorities), pure tabular flow classification misses `Bot` on the held-out capture despite `0.9854` weighted F1 overall. Cross-layer Suricata rule evidence ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) and advisory triage operate alongside flow telemetry.
+
+### 3. Inspecting Saved Metrics Programmatically
+
+```bash
+python -c "import json; d=json.load(open('data/models/candidate_cicids2017/metrics.json')); print('Weighted F1:', d['classifier']['f1'], 'Macro F1:', d['classifier']['macro_f1'], 'AE ratio:', d['autoencoder']['attack_to_benign_ratio'])"
 ```
 
 ---
 
-## 📊 Empirical Evaluation (CICIDS2017 Full Benchmark)
+## Doctoral Comparative Evaluation Module (`H-ACD`)
 
-The system was evaluated on the complete **CICIDS2017** benchmark from the Canadian Institute for Cybersecurity (UNB), comprising **2,830,743 network flows** across 8 independent captures. 
-
-Evaluation was conducted on a held-out, leakage-resistant test set of **406,661 samples** using dedicated temporal block partitioning. Training was accelerated using native **NVIDIA CUDA** on an **NVIDIA GeForce RTX 5050 Laptop GPU**:
-
-### Overall Pipeline Comparison
-
-| Model / Pipeline | Precision (Weighted) | Recall (Weighted) | Weighted F1 | Macro F1 | Inference Latency |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **CyberGuard RT-IDS (XGBoost CUDA + AE)** | **98.78%** | **98.49%** | **98.55%** | **68.52%** | **< 3.2 ms / flow** |
-| *Baseline: Isolation Forest* | 70.21% | 58.74% | 63.97%* | — | 4.8 ms / flow |
-| *Baseline: Multivariate Z-Score Filter* | 32.90% | 67.33% | 44.20%* | — | 0.8 ms / flow |
-
-> **Metric Distinction & Evaluation Context:**
-> - **Weighted F1 (98.55%):** The aggregate 98.55% score is the **Weighted F1**, computed across all 406,661 test flows weighted by class support. Because legitimate traffic (`Benign`) comprises 84.8% of the dataset (344,984 flows) and achieves 99.33% F1, the weighted score reflects aggregate operational throughput.
-> - **Macro F1 (68.52%):** The unweighted arithmetic mean across all 8 classes is **68.52%** ($\frac{0.9933 + 0.0000 + 0.9955 + 0.9988 + 0.9150 + 0.8000 + 0.3056 + 0.4737}{8} = 68.52\%$). This metric reveals the impact of extreme class imbalance on minority attack vectors, notably `Bot` (0.00% F1), `PortScan` (30.56% F1), and `WebAttack` (47.37% F1).
-> - *\*Baselines (Isolation Forest and Z-Score Filter) are binary anomaly detectors evaluated against binary attack vs. benign ground truth.*
-
-### Per-Class Detection Performance
-
-| Attack Category | Test Samples | Precision | Recall | F1-Score | Detection Layer |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **DDoS (Distributed Denial of Service)** | 23,418 | **99.97%** | **99.79%** | **0.9988** | Flow Classifier (XGBoost) |
-| **BruteForce (SSH / FTP Patator)** | 1,453 | **99.59%** | **99.52%** | **0.9955** | Flow Classifier (XGBoost) |
-| **Benign (Legitimate Traffic)** | 344,984 | **98.73%** | **99.93%** | **0.9933** | Normalizer & Stat Filter |
-| **DoS (Hulk, GoldenEye, Slowloris)** | 36,188 | **99.77%** | **84.49%** | **0.9150** | Flow Classifier (XGBoost) |
-| **Infiltration (Internal Pivot)** | 7 | **75.00%** | **85.71%** | **0.8000** | Flow Classifier & Autoencoder |
-| **Web Attack (SQLi, XSS, Brute Force)** | 107 | 39.62% | **58.88%** | 0.4737 | Flow (58.9%) + LLM/Suricata (99%) |
-| **PortScan (Network Reconnaissance)** | 391 | 18.62% | **85.17%** | 0.3056 | Flow Classifier (XGBoost) |
-| **Bot (ARES Botnet / C2 Traffic)** | 113 | 0.00% | 0.00% | **0.0000 (0%)** | Flow Classifier (XGBoost; Handled by Suricata Bridge) |
-
-### Model Governance & Operational Statuses
-
-CyberGuard enforces strict architectural separation between calibrated evaluation baselines, shadow benchmark candidates, and production-promoted artifacts:
-
-* **Default Trained Model (`data/models/trained`):**
-  - **Class Coverage:** Operates on **4 classes** (`Benign`, `Bot`, `DDoS`, `PortScan`), calibrated on the synthetic shape fixture (`synthetic-cicids-shape-fixture-large-v1`).
-  - **Operational Status:** Strictly **evaluation-only** (`production_approved: false`, `evaluation_only: true`, `pipeline_version: "cyberguard-pipeline-legacy-v1"`).
-  - **Role:** Serves as the minimal, leak-resistant baseline for functional and regression test suites.
-
-* **Benchmark Model (`data/models/candidate_cicids2017`):**
-  - **Class Coverage:** Evaluated across all **8 classes** (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`) on the complete CICIDS2017 benchmark dataset (406,661 test flows).
-  - **Operational Status:** Strictly **shadow-only** (`candidate_status: "shadow_only_not_promoted"`, `production_approved: false`, `evaluation_only: true`).
-  - **Governance:** Unapproved for live production containment. Under the CyberGuard promotion protocol (`promote.py`), legacy pipeline artifacts cannot be promoted without calibrated Pipeline v2 telemetry, explicit human reviewer sign-off, and passing cryptographic quality gates.
-
-* **Active Bundle Pointer Resolution (`data/models/active_bundle.json`):**
-  - The repository does **not** track or bundle an `active_bundle.json` designating an alternate active production model.
-  - The pointer path `data/models/active_bundle.json` is explicitly gitignored (`.gitignore:75`).
-  - On a clean repository clone or fresh deployment, `backend/detection/bundles.py` defaults to `data/models/trained`.
-  - All model bundle configuration files (`artifacts.json`, `metrics.json`, model weights, and normalizers) remain strictly unaltered to preserve cryptographic integrity manifests.
+[`backend/simulation/doctoral_benchmark.py`](backend/simulation/doctoral_benchmark.py) benchmarks the implemented `H-ACD` components (`SemanticGraphRAG` + `FormalSafetyVerifier` + `ActuatorRouter` in `simulation` mode) against the curated 100-scenario suite (`attack_suite.py`), comparing measured H-ACD metrics alongside deterministic analytical reference baselines (`Classical SOAR`, `Pure ML`, `Unguarded LLM`). Run via `tests/test_doctoral_empirical_benchmark.py` or `POST /api/simulation/doctoral-benchmark`.
 
 ---
 
-## ⚡ Key Capabilities
+## Quickstart
 
-* **Real-Time Packet Sniffing (`live_sniffer.py`):** High-efficiency raw socket packet capture with microsecond TCP flow tracking, early-window detection, and `TIME_WAIT` absorption.
-* **Vectorized 32-Feature Extraction (`features.py`):** Extracts duration, forward/backward packet distributions, inter-arrival times (IAT), TCP flags (SYN, ACK, FIN, RST, PSH, URG), and window scales directly into optimized NumPy matrices in microseconds.
-* **Hardware Accelerated Inference:** Native CUDA support for tree-based ensemble classification (`xgboost.XGBClassifier(device='cuda')`) and PyTorch neural autoencoders.
-* **Deterministic Safety Gate & Proof Certificates:** Actuator decisions are validated against invariant safety constraints with exported SMT-LIB2 proof certificates before execution.
-* **Cryptographic Rollback Receipts:** Every containment action generates an HMAC-SHA256 authenticated rollback receipt ensuring verifiable two-person reversibility.
-* **Interactive Live Dashboard:** Modern web interface with real-time SSE streaming, MITRE ATT&CK heatmaps, decision queues, and audit logs.
+### Prerequisites
+- Python `3.12+` (`pip install -r requirements.txt`)
+- Optional development/audit tools: `pip install -r requirements-dev.txt`
+- Optional local LLM (`llama-server` on `http://127.0.0.1:8080`) or cloud API key configured in **Settings**
+- Optional CICIDS2017 CSVs under `cyberguard/datasets/cicids2017_real/` if retraining the full bundle
 
----
-
-## 🚀 Quickstart & Installation
-
-### 1. Prerequisites
-* **Operating System:** Windows 10/11 (Administrator privileges required for raw socket sniffing)
-* **Python:** 3.12+ (64-bit)
-* **GPU (Optional but Recommended):** NVIDIA GPU with CUDA support for accelerated training and local LLM inference
-
-### 2. Environment Setup
+### Start the Server
 
 ```bash
-# Clone the repository
-git clone https://github.com/sajjadraad2006-sys/CyberGuard.git
-cd CyberGuard
-
-# Create and activate virtual environment
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-
-# Install dependencies
-python -m pip install -r requirements-dev.txt
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. Verify System Integrity
+Or on Linux/macOS / Windows:
+- Linux: `bash run.sh`
+- Windows elevated sniffer mode: `run_admin.bat`
+
+Open `http://127.0.0.1:8000` (API OpenAPI docs at `http://127.0.0.1:8000/docs`).
+
+To point a local checkout at the rebuilt 8-class `candidate_cicids2017` bundle instead of the legacy `data/models/trained/` fallback, create `data/models/active_bundle.json`:
+
+```json
+{
+  "schema_version": "cyberguard-active-bundle-v1",
+  "bundle_path": "data/models/candidate_cicids2017"
+}
+```
+
+### Retraining & Recalibration
 
 ```bash
-# Run automated test suite (558 unit, integration, and security tests)
-pytest -q
+# Full joint retraining across all 4 stages (recommended whenever Normalizer changes)
+python scripts/train_cicids2017.py
 
-# Run end-to-end cryptographic and module verification
+# Recalibrate Autoencoder threshold only (requires compatible existing Normalizer)
+python scripts/recalibrate_autoencoder.py
+```
+
+---
+
+## Verification & Quality Checks
+
+```bash
+# Full unit & integration test suite
+python -m pytest -q
+
+# Integrity, reproducibility & smoke verification
 python verify.py
-```
 
-### 4. Launch CyberGuard RT-IDS
-
-Right-click and run as Administrator:
-```cmd
-run_admin.bat
-```
-This automatically:
-1. Configures network adapters and grants raw socket promiscuous capture privileges.
-2. Initializes the live sniffer worker thread.
-3. Connects the local GPU-accelerated LLM reasoning engine.
-4. Starts the FastAPI server and launches the Command Center at **`http://127.0.0.1:8000`**.
-
-Interactive OpenAPI documentation is available at **`http://127.0.0.1:8000/docs`**.
-
----
-
-## 📁 Repository Structure
-
-```text
-CyberGuard/
-├── backend/
-│   ├── actuators/                # Host firewall & process containment engines
-│   ├── api/                      # REST endpoints & Universal Ingestion API
-│   ├── db/                       # Database models & SQLite migration
-│   ├── decision/                 # Decision engine, smart logs & policy rules
-│   ├── detection/                # ML classifier, Autoencoder, sniffer & correlator
-│   ├── llm/                      # Local LLM manager & MITRE reasoning
-│   ├── mitre/                    # MITRE ATT&CK v19 TAXII synchronization & RAG
-│   ├── suricata/                 # High-throughput Suricata EVE live bridge
-│   └── main.py                   # FastAPI application orchestration
-├── cyberguard/
-│   └── datasets/                 # Cryptographic dataset manifests & fixtures
-├── data/
-│   ├── mitre/                    # MITRE ATT&CK snapshot matrices
-│   └── models/                   # Serialized model weights & metrics (candidate_cicids2017)
-├── frontend/                     # Interactive real-time dashboard UI
-├── scripts/                      # Training, simulation, and local LLM scripts
-├── tests/                        # 558+ automated regression & safety tests
-├── run_admin.bat                 # One-click Windows Admin launcher (Full sniffer & pipeline)
-├── requirements.txt              # Production dependencies
-├── requirements-dev.txt          # Development dependencies
-└── verify.py                     # Cryptographic module and pipeline integrity check
+# Static bytecode, frontend JS syntax, and security checks
+python -m compileall -q backend cyberguard tests verify.py
+for f in frontend/js/*.js; do node --check "$f"; done
+python -m bandit -r backend cyberguard -x "*/tests/*" -f txt
 ```
 
 ---
 
-## 📜 Academic Attribution & Engineering Team
+## Documentation Index
 
-* **Academic Institution:** Department of Mechatronics Engineering, College of Engineering, **University of Basrah** (جامعة البصرة)
-* **Project:** RT-IDS (Real-Time Network Intrusion Detection & Guarded Autonomous Containment System) — Third-Year Engineering Capstone Project (2026–2027)
-* **Project Supervisor:** **Prof. Dr. Ali Ahmed** (أ.د. علي احمد)
-* **Student Engineering Team:**
-  1. **Haidar Dhafir Talib** (حيدر ظافر طالب)
-  2. **Sajjad Raad Abdul-Sahib** (سجاد رعد عبد الصاحب)
-  3. **Sajjad Laith Abdul-Amir** (سجاد ليث عبد الامير)
-* **License:** [MIT License](LICENSE)
+- [`docs/API_V2.md`](docs/API_V2.md) — REST contracts (`/api/detect/*`, `/api/events/suricata/*`, `/api/operations/*`, `/api/mitre/*`)
+- [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md) — Intake manifests, fingerprint sidecars, and cryptographic metric bindings
+- [`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md) — Suricata EVE v1 schema and ATT&CK rule provenance
+- [`docs/SECURITY_KNOWLEDGE_ARCHITECTURE.md`](docs/SECURITY_KNOWLEDGE_ARCHITECTURE.md) — ATT&CK, D3FEND, KEV/EPSS/OSV sync & triage/risk scoring
+- [`docs/LIVE_INGESTION_DESIGN.md`](docs/LIVE_INGESTION_DESIGN.md) — Implemented ingestion surfaces & Zeek `conn.log` adapter specification
+- [`docs/SMART_LOG_ARCHITECTURE_AR.md`](docs/SMART_LOG_ARCHITECTURE_AR.md) — Arabic Smart Log & guarded decision architecture reference
+- [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CITATION.cff`](CITATION.cff)
+
+---
+
+## Authors & License
+
+Developed at the **Department of Mechatronics Engineering, College of Engineering, University of Basrah** by **Sajjad Raad Abdul-Sahib**, **Haidar Dhafir Talib**, and **Sajjad Laith Abdul-Amir** ([`CITATION.cff`](CITATION.cff)). Released under the MIT License ([`LICENSE`](LICENSE)).

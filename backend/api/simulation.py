@@ -133,7 +133,7 @@ class BatchBenchmarkRequest(BaseModel):
     batch_size: int = Field(20, description="Number of attacks to execute in batch (e.g. 10, 20, 50, 100)")
     category: Optional[str] = Field(None, description="Optional category to filter attacks")
     enforce_live: bool = Field(False, description="Set True for live firewall rules")
-    deep_reasoning: bool = Field(False, description="Execute real local LLM neural inference on RTX 5050 for each attack vector")
+    deep_reasoning: bool = Field(False, description="Execute real configured LLM inference for each attack vector")
 
 
 class DoctoralBenchmarkRunRequest(BaseModel):
@@ -416,8 +416,8 @@ async def _execute_single_scenario(
                 decision = parse_and_guard_ai_decision(
                     raw_ai,
                     smart_log,
-                    provider=f"{prov.name} (RTX 5050 GPU)",
-                    model_version="Foundation-Sec-8B",
+                    provider=prov.name,
+                    model_version=prov.model if hasattr(prov, "model") else "configured-llm",
                     autonomous_actuate=not is_benign,
                     execution_mode=exec_mode,
                 )
@@ -630,7 +630,7 @@ async def run_batch_benchmark(
             "mean_containment_latency_ms": avg_latency,
             "total_runtime_ms": total_batch_time_ms,
             "deep_reasoning": req.deep_reasoning and llm_available,
-            "engine": "Foundation-Sec-8B (RTX 5050 Local GPU)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
+            "engine": "Local LLM (Active Provider)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
         },
         "category_breakdown": [
             {
@@ -679,7 +679,7 @@ async def stream_batch_benchmark(
                 "zero_hallucination_guaranteed": True,
                 "mean_containment_latency_ms": 0.0,
                 "total_runtime_ms": 0.0,
-                "engine": "Foundation-Sec-8B (RTX 5050 Local GPU)" if req.deep_reasoning else "D3FEND Policy Fast-Path",
+                "engine": "Local LLM (Active Provider)" if req.deep_reasoning else "D3FEND Policy Fast-Path",
             }
             yield f"data: {json.dumps({'type': 'completed', 'benchmark_summary': empty_summary, 'attack_results': []})}\n\n"
             return
@@ -724,7 +724,7 @@ async def stream_batch_benchmark(
                 "mitigation_success_rate": round((mitigated_count / max(1, malicious_count)) * 100, 1) if malicious_count > 0 else 100.0,
                 "mean_containment_latency_ms": round(total_latency / tested_so_far, 2),
                 "deep_reasoning": req.deep_reasoning and llm_available,
-                "engine": "Foundation-Sec-8B (RTX 5050 Local GPU)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
+                "engine": "Local LLM (Active Provider)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
             }
 
             yield f"data: {json.dumps({'type': 'attack_result', 'index': idx, 'total': total, 'item': res_item, 'summary_so_far': current_summary})}\n\n"
@@ -740,7 +740,7 @@ async def stream_batch_benchmark(
             "mean_containment_latency_ms": round(total_latency / max(1, total), 2),
             "total_runtime_ms": total_batch_time_ms,
             "deep_reasoning": req.deep_reasoning and llm_available,
-            "engine": "Foundation-Sec-8B (RTX 5050 Local GPU)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
+            "engine": "Local LLM (Active Provider)" if (req.deep_reasoning and llm_available) else "D3FEND Policy Fast-Path",
         }
 
         yield f"data: {json.dumps({'type': 'completed', 'benchmark_summary': final_summary, 'attack_results': results})}\n\n"

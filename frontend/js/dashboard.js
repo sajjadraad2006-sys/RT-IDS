@@ -36,6 +36,7 @@
   let sevFilter = "all";
   let flowsTotal = 0;
   let throughput = 0;
+  let pipelineHealthCache = null;
 
   /* ---------- KPIs ---------- */
   function paintKpis() {
@@ -47,7 +48,7 @@
     animateNum(document.getElementById("kpi-threats"), threats);
     animateNum(document.getElementById("kpi-unknown"), unknown);
     document.getElementById("kpi-throughput").textContent =
-      throughput ? CG.util.fmtNum(throughput) : "81.1 t/s";
+      throughput ? CG.util.fmtNum(throughput) : "—";
   }
 
   function animateNum(el, target) {
@@ -136,9 +137,15 @@
     CG.charts.area(document.getElementById("chart-timeline"),
       slots.map((v) => ({ value: v })));
 
+    if (!pipelineHealthCache && CG.api.pipelineHealth) {
+      pipelineHealthCache = await CG.api.pipelineHealth().catch(() => null);
+    }
+    const aeThreshold = Number(pipelineHealthCache?.autoencoder_threshold) || 0.9745;
     const scores = ALERTS.map((a) => a.anomaly_score).filter((v) => v > 0);
-    CG.charts.histogram(document.getElementById("chart-anomaly"),
-      scores.length ? scores : [0.05, 0.09, 0.12, 0.2, 0.5, 0.9, 1.4], 0.45);
+    const histValues = scores.length
+      ? scores
+      : (CG.api.mode === "demo" ? [0.05, 0.09, 0.12, 0.2, 0.5, 0.9, 1.4] : []);
+    CG.charts.histogram(document.getElementById("chart-anomaly"), histValues, aeThreshold);
 
     let fi = featureImportance;
     if (!fi || !fi.length) {
@@ -799,7 +806,12 @@
   }
 
   CG.onView.dashboard = async function () {
-    ALERTS = await CG.api.alerts();
+    const [alerts, health] = await Promise.all([
+      CG.api.alerts(),
+      CG.api.pipelineHealth ? CG.api.pipelineHealth().catch(() => null) : Promise.resolve(null),
+    ]);
+    ALERTS = alerts;
+    pipelineHealthCache = health;
     await CG.util.paintOperationalState();
     await checkSnifferStatus();
     await checkSuricataStatus();

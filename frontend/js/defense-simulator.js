@@ -597,7 +597,7 @@ Technique T1486 and T1105 identified.`;
         isDeepReasoningMode = true;
         btnModeDeep.classList.add("is-active");
         btnModeFast.classList.remove("is-active");
-        if (hintEl) hintEl.innerHTML = '<span class="mono text-green">🧠 Deep AI Mode:</span> Live token generation on RTX 5050 GPU for every attack vector.';
+        if (hintEl) hintEl.innerHTML = '<span class="mono text-green">🧠 Deep AI Mode:</span> Live configured LLM reasoning for every attack vector.';
         if (currentBenchmarkBatch > 10) {
           currentBenchmarkBatch = 10;
           if (countSeg) {

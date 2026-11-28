@@ -107,3 +107,40 @@ def test_normalizer_volumetric_log1p():
     # Check that heavy tail was squashed logarithmically rather than linearly blowing up
     assert np.all(np.abs(trans) < 100.0)
 
+
+def test_fit_handles_remainder_one_batchnorm(tmp_path):
+    """Remainder-1 final mini-batch must not trigger BatchNorm1d ValueError."""
+    rng = np.random.default_rng(7)
+    X_benign = rng.normal(0, 1, size=(33, N_FEATURES))  # 33 % 16 == 1
+    X_val = rng.normal(0, 1, size=(12, N_FEATURES))
+
+    ae = AutoencoderDetector(n_features=N_FEATURES, quantile=99.0).fit(
+        X_benign, X_val, epochs=2, batch=16
+    )
+    assert ae.threshold is not None and np.isfinite(ae.threshold)
+    assert ae.net is not None and not ae.net.training
+
+    path = tmp_path / "ae_bn.pt"
+    ae.save(path)
+    loaded = AutoencoderDetector(n_features=N_FEATURES, device="cpu").load(path, N_FEATURES)
+    assert loaded.net is not None and not loaded.net.training
+
+
+def test_quantile_fraction_vs_100_percent():
+    """Verify quantile=0.99 converts to 99th percentile while quantile=1.0 uses 1st/100th accurately."""
+    rng = np.random.default_rng(11)
+    X_benign = rng.normal(0, 1, size=(200, N_FEATURES))
+    X_val = rng.normal(0, 1, size=(100, N_FEATURES))
+
+    ae_frac = AutoencoderDetector(n_features=N_FEATURES, quantile=0.99).fit(
+        X_benign, X_val, epochs=2, batch=64
+    )
+    val_errs_frac = ae_frac.errors(X_val)
+    assert abs(ae_frac.threshold - float(np.percentile(val_errs_frac, 99.0))) < 1e-5
+
+    ae_one = AutoencoderDetector(n_features=N_FEATURES, quantile=1.0).fit(
+        X_benign, X_val, epochs=2, batch=64
+    )
+    val_errs_one = ae_one.errors(X_val)
+    assert abs(ae_one.threshold - float(np.percentile(val_errs_one, 1.0))) < 1e-5
+

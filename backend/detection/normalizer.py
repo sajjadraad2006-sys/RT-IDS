@@ -49,7 +49,7 @@ def apply_log1p_volumetric(X: np.ndarray, indices: tuple[int, ...] = VOLUMETRIC_
 class Normalizer:
     """RobustScaler wrapper with save/load and safety checks."""
 
-    def __init__(self, log_transform_skewed: bool = False) -> None:
+    def __init__(self, log_transform_skewed: bool = True) -> None:
         self.scaler = RobustScaler()
         self.fitted = False
         self.n_features = len(FEATURE_NAMES)
@@ -80,9 +80,9 @@ class Normalizer:
         X_proc = self._preprocess(X)
         transformed = self.scaler.transform(X_proc)
         transformed = np.nan_to_num(
-            transformed, nan=0.0, posinf=1e6, neginf=-1e6
+            transformed, nan=0.0, posinf=50.0, neginf=-50.0
         )
-        return np.clip(transformed, -1e6, 1e6)
+        return np.clip(transformed, -50.0, 50.0)
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         """Fit and transform in one step."""

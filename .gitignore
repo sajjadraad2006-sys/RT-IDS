@@ -35,14 +35,11 @@ NEXT_AGENT_PROMPT.md
 
 # Legacy & Non-Admin Run Scripts
 run.ps1
-run.sh
-run.bash
 run.bat
 run_window*.bat
 
-# Reports & Documentation
+# Reports
 report/
-docs/
 CyberGuard_Hybrid_RAG_Academic_Package/
 *.pdf
 *.docx
@@ -109,6 +106,9 @@ logs/
 .secret_key
 .cg_secret*
 data/.cg_secret*
+.env
+.env.*
+!.env.example
 
 # Testing & Coverage
 .pytest_cache/
