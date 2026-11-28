@@ -76,7 +76,18 @@ Trained via `python scripts/train_cicids2017.py` on the verified 8-CSV CICIDS201
 
 > **Transparency note:** Under strict capture-group separation (`Friday-WorkingHours-Morning` holds only `113` unique Botnet ARES test rows and other small capture-specific minorities), pure tabular flow classification misses `Bot` on the held-out capture despite `0.9854` weighted F1 overall. Cross-layer Suricata rule evidence ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) and advisory triage operate alongside flow telemetry.
 
-### 3. Inspecting Saved Metrics Programmatically
+### 3. Unified Multi-Year Candidate Benchmark (`2017 + 2018 + 2021 + 2022`, Pipeline v2)
+
+For broader generalization across modern encrypted traffic, Botnets, and multi-year Web/DoS vectors using the same **32 canonical flow features** (`scripts/train_unified_ids.py`), CyberGuard was also trained and evaluated across **19 verified captures** combining **CICIDS2017** (8 CSVs), **CSE-CIC-IDS2018** (9 CSVs including `Bot` and `Infiltration`), **HIKARI-2021**, and **HIKARI-2022** (with HIKARI seconds/timedelta durations normalized to microseconds and forward-in-time 60/20/20 per-class capture splits + global label-independent deduplication):
+
+- **Deduplicated Partitions:** **Train** `4,318,004` (`1,297,080` sampled fit rows: `600,000` Benign + `697,080` Attacks) · **Calibration** `1,241,886` · **Held-out Test** `1,161,492` (`cyberguard-pipeline-v2`, `cyberguard-routing-v2`).
+- **Held-Out Test Results (`N = 1,161,492`):**
+  - **Accuracy:** `0.9792` · **Weighted F1:** `0.9810` · **Macro F1:** `0.7819` (+0.0928 over CICIDS2017-only)
+  - **Per-Class F1:** `Bot` **`0.9927`** · `Benign` **`0.9891`** · `BruteForce` **`0.9610`** · `DDoS` **`0.9555`** · `DoS` **`0.9194`** · `WebAttack` **`0.8180`** · `PortScan` `0.3778` · `Infiltration` `0.2421`
+  - **Pipeline Binary Attack Detection:** F1 **`0.8333`** (`precision 0.7636`, `recall 0.9170`) vs Statistical Z-Score (`F1 0.2224`) and Isolation Forest (`F1 0.2605`)
+  - **Autoencoder OOD:** `10.68x` attack/benign error ratio (`p99 threshold = 1.1910`, benign mean `0.1079` vs attack mean `1.1519`, benign FPR `1.50%`)
+
+### 4. Inspecting Saved Metrics Programmatically
 
 ```bash
 python -c "import json; d=json.load(open('data/models/candidate_cicids2017/metrics.json')); print('Weighted F1:', d['classifier']['f1'], 'Macro F1:', d['classifier']['macro_f1'], 'AE ratio:', d['autoencoder']['attack_to_benign_ratio'])"
@@ -122,8 +133,11 @@ To point a local checkout at the rebuilt 8-class `candidate_cicids2017` bundle i
 ### Retraining & Recalibration
 
 ```bash
-# Full joint retraining across all 4 stages (recommended whenever Normalizer changes)
+# Full joint retraining across all 4 stages on CICIDS2017 (recommended whenever Normalizer changes)
 python scripts/train_cicids2017.py
+
+# Multi-year 2017+2018+2021+2022 Pipeline v2 candidate training (requires downloaded CSE-CIC-IDS2018 & HIKARI CSVs under data/datasets/)
+python scripts/train_unified_ids.py
 
 # Recalibrate Autoencoder threshold only (requires compatible existing Normalizer)
 python scripts/recalibrate_autoencoder.py

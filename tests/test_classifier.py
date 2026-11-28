@@ -58,3 +58,18 @@ def test_multiclass_classification():
     clf = AttackClassifier().fit(X, y)
     assert len(clf.classes_) == 3
     assert "DDoS" in clf.classes_ and "PortScan" in clf.classes_
+
+
+def test_classifier_rare_boost_threshold():
+    rng = np.random.default_rng(7)
+    X = np.vstack([
+        rng.normal(0, 0.3, size=(300, N_FEATURES)),
+        rng.normal(4, 0.3, size=(50, N_FEATURES)),
+    ])
+    y = np.array(["Benign"] * 300 + ["WebAttack"] * 50)
+    clf = AttackClassifier().fit(
+        X, y, n_estimators=20, max_depth=3,
+        max_class_weight=4.0, weight_power=0.5, rare_boost_threshold=100,
+    )
+    label, conf = clf.predict(rng.normal(4, 0.3, size=(1, N_FEATURES))[0])
+    assert label == "WebAttack" and conf > 0.8

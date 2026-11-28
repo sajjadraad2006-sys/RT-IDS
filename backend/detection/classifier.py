@@ -33,17 +33,26 @@ class AttackClassifier:
         )
 
     def fit(self, X: np.ndarray, y: np.ndarray,
-            n_estimators: int = 300, max_depth: int = 8) -> "AttackClassifier":
+            n_estimators: int = 300, max_depth: int = 8,
+            max_class_weight: float | None = None,
+            weight_power: float = 1.0,
+            rare_boost_threshold: int | None = None) -> "AttackClassifier":
         """Train the classifier on labeled data.
 
-        Handles class imbalance via sample weights: each class contributes
-        equally to the loss regardless of frequency.
+        Handles class imbalance via sample weights: ``(total / (k * n)) ** weight_power``
+        optionally capped by ``max_class_weight``, or gentle square-root boost only
+        for classes below ``rare_boost_threshold`` (keeping majority & overlapping
+        classes at weight 1.0).
 
         Args:
             X: Normalized feature matrix (N × features).
             y: Label array (N,) — string labels like "Benign", "DDoS", etc.
             n_estimators: Number of boosting rounds.
             max_depth: Max tree depth.
+            max_class_weight: Optional upper cap on per-class imbalance weights.
+            weight_power: Exponent controlling imbalance boost strength (default 1.0).
+            rare_boost_threshold: If set, classes >= threshold get weight 1.0 and
+                rarer classes get ``min(max_class_weight or 4.0, (threshold / n) ** weight_power)``.
         """
         from xgboost import XGBClassifier
         from sklearn.preprocessing import LabelEncoder
@@ -55,7 +64,19 @@ class AttackClassifier:
 
         # Compute class weights for imbalance handling
         classes_unique, counts = np.unique(y_enc, return_counts=True)
-        weights = {c: len(y_enc) / (len(classes_unique) * n) for c, n in zip(classes_unique, counts)}
+        if rare_boost_threshold is not None and rare_boost_threshold > 0:
+            cap = float(max_class_weight or 4.0)
+            weights = {
+                c: (1.0 if n >= rare_boost_threshold else min(cap, (rare_boost_threshold / n) ** float(weight_power)))
+                for c, n in zip(classes_unique, counts)
+            }
+        else:
+            weights = {
+                c: (len(y_enc) / (len(classes_unique) * n)) ** float(weight_power)
+                for c, n in zip(classes_unique, counts)
+            }
+            if max_class_weight is not None and max_class_weight > 0:
+                weights = {c: min(float(max_class_weight), w) for c, w in weights.items()}
         sample_weight = np.array([weights[v] for v in y_enc])
 
         xgb_device = "cpu"

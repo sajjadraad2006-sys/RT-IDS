@@ -67,6 +67,7 @@ _LABEL_MAP = {
     "Web Attack Sql Injection": "WebAttack",
     "Bot": "Bot",
     "Infiltration": "Infiltration",
+    "Infilteration": "Infiltration",
     # CSE-CIC-IDS2018 labels
     "DoS attacks-GoldenEye": "DoS",
     "DoS attacks-Slowloris": "DoS",
