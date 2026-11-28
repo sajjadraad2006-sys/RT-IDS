@@ -27,25 +27,28 @@ log = logging.getLogger("cyberguard.autoencoder")
 
 
 class _AE(_AE_BASE):
-    """Symmetric autoencoder: N -> 64 -> 32 -> 16 -> 32 -> 64 -> N.
+    """Symmetric autoencoder: N -> h1 -> h2 -> bottleneck -> h2 -> h1 -> N."""
 
-    The 16-neuron bottleneck forces the network to learn a compact
-    representation of "normal" — anything that can't be compressed
-    well into 16 dimensions is suspicious.
-    """
-    def __init__(self, n_features: int) -> None:
+    def __init__(
+        self,
+        n_features: int,
+        hidden_dims: tuple[int, int, int] = (64, 32, 16),
+        dropout: float = 0.1,
+    ) -> None:
         if torch is None or nn is None:
             return
         super().__init__()
+        h1, h2, bottleneck = hidden_dims
+        self.hidden_dims = (int(h1), int(h2), int(bottleneck))
         self.encoder = nn.Sequential(
-            nn.Linear(n_features, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.1),
-            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(), nn.Dropout(0.05),
-            nn.Linear(32, 16),  # bottleneck
+            nn.Linear(n_features, h1), nn.BatchNorm1d(h1), nn.ReLU(), nn.Dropout(dropout),
+            nn.Linear(h1, h2), nn.BatchNorm1d(h2), nn.ReLU(), nn.Dropout(dropout * 0.5),
+            nn.Linear(h2, bottleneck),  # bottleneck
         )
         self.decoder = nn.Sequential(
-            nn.Linear(16, 32), nn.BatchNorm1d(32), nn.ReLU(),
-            nn.Linear(32, 64), nn.BatchNorm1d(64), nn.ReLU(),
-            nn.Linear(64, n_features),
+            nn.Linear(bottleneck, h2), nn.BatchNorm1d(h2), nn.ReLU(),
+            nn.Linear(h2, h1), nn.BatchNorm1d(h1), nn.ReLU(),
+            nn.Linear(h1, n_features),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -74,10 +77,14 @@ class AutoencoderDetector:
 
     def __init__(self, n_features: int, k: float = 3.0,
                  quantile: float | None = 99.5,
-                 device: str | None = None) -> None:
+                 device: str | None = None,
+                 hidden_dims: tuple[int, int, int] = (64, 32, 16),
+                 dropout: float = 0.1) -> None:
         self.n_features = n_features
         self.k = k
         self.quantile = quantile
+        self.hidden_dims = (int(hidden_dims[0]), int(hidden_dims[1]), int(hidden_dims[2]))
+        self.dropout = float(dropout)
         self.threshold: float | None = None
         self._mean_err: float = 0.0
         self._std_err: float = 0.0
@@ -86,7 +93,7 @@ class AutoencoderDetector:
             self.net = None
         else:
             self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-            self.net = _AE(n_features).to(self.device)
+            self.net = _AE(n_features, hidden_dims=self.hidden_dims, dropout=self.dropout).to(self.device)
 
     def fit(self, X_benign: np.ndarray, X_val: np.ndarray,
             epochs: int = 50, lr: float = 1e-3, batch: int = 512,
@@ -217,6 +224,8 @@ class AutoencoderDetector:
             "mean_err": self._mean_err,
             "std_err": self._std_err,
             "n_features": self.n_features,
+            "hidden_dims": self.hidden_dims,
+            "dropout": self.dropout,
         }, path)
         log.info("Autoencoder saved to %s", path)
 
@@ -226,8 +235,18 @@ class AutoencoderDetector:
             raise RuntimeError("PyTorch is required to load neural autoencoder artifacts")
         ckpt = torch.load(path, map_location=self.device, weights_only=True)
         nf = n_features or ckpt.get("n_features", self.n_features)
-        self.net = _AE(nf).to(self.device)
-        self.net.load_state_dict(ckpt["state"])
+        state = ckpt["state"]
+        hdims = ckpt.get("hidden_dims")
+        if hdims is None and "encoder.0.weight" in state and "encoder.4.weight" in state and "encoder.8.weight" in state:
+            hdims = (
+                int(state["encoder.0.weight"].shape[0]),
+                int(state["encoder.4.weight"].shape[0]),
+                int(state["encoder.8.weight"].shape[0]),
+            )
+        self.hidden_dims = tuple(int(v) for v in (hdims or self.hidden_dims))
+        self.dropout = float(ckpt.get("dropout", self.dropout))
+        self.net = _AE(nf, hidden_dims=self.hidden_dims, dropout=self.dropout).to(self.device)
+        self.net.load_state_dict(state)
         self.net.eval()
         self.threshold = ckpt["threshold"]
         self.k = ckpt.get("k", self.k)

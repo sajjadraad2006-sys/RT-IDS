@@ -91,3 +91,23 @@ def test_negative_values_handled():
     out = extract_features(row)
     assert out["flow_duration"] == 0.0  # impossible negative counters are rejected
     assert all(np.isfinite(v) for v in out.values())
+
+
+def test_ciciomt2024_aliases_extracted():
+    row = {
+        "Flow Duration": "643939",
+        "Total Fwd Packet": "11",
+        "Total Bwd packets": "5",
+        "Total Length of Fwd Packet": "1264.0",
+        "Total Length of Bwd Packet": "3519.0",
+        "FWD Init Win Bytes": "65535",
+        "Bwd Init Win Bytes": "486",
+    }
+    out = extract_features(row)
+    assert out["total_fwd_packets"] == 11.0
+    assert out["total_bwd_packets"] == 5.0
+    assert out["total_fwd_bytes"] == 1264.0
+    assert out["total_bwd_bytes"] == 3519.0
+    assert out["init_win_bytes_fwd"] == 65535.0
+    assert out["init_win_bytes_bwd"] == 486.0
+    assert abs(out["flow_bytes_ratio"] - (1264.0 / (1264.0 + 3519.0))) < 1e-6

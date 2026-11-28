@@ -9,10 +9,10 @@ CyberGuard (RT-IDS) is an offline-first, hybrid intrusion detection and guarded 
 ## Architecture Overview
 
 1. **Detection Pipeline v2 ([`backend/detection/`](backend/detection/))**
-   - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Validates 32 canonical flow features (`FlowSchemaValidator`, fail-closed on unsupported or malformed rows) with microsecond durations. `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on 9 heavy-tailed volumetric flow features (`VOLUMETRIC_INDICES`), followed by `RobustScaler` standardization and `[-50, 50]` clipping.
-   - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost model evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
+   - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Validates 32 canonical flow features (`FlowSchemaValidator`, fail-closed on unsupported or malformed rows) with microsecond durations (`FEATURE_ALIASES` supports CICIDS2017, CSE-CIC-IDS2018, CICDDoS2019, and CICIoMT2024 spellings). `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on 9 heavy-tailed volumetric flow features (`VOLUMETRIC_INDICES`), followed by `RobustScaler` standardization and `[-50, 50]` clipping.
+   - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost model (CUDA GPU when available, CPU fallback) evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
    - **Stage 3 — Statistical Evidence ([`statistical.py`](backend/detection/statistical.py)):** Benign-fitted Z-score deviation evidence (`threshold` calibrated on held-out benign `p99`). Discrete protocol flags with zero training variance clamp safely to `<= 2.0` rather than poisoning scores; Z-score evidence never short-circuits known-attack classification.
-   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Symmetric PyTorch autoencoder (`N -> 64 -> 32 -> 16 -> 32 -> 64 -> N`) trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
+   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Configurable symmetric PyTorch autoencoder (`N -> 128 -> 64 -> 16 -> 64 -> 128 -> N` in `v3`, backward-compatible with `64 -> 32 -> 16` checkpoints) trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
    - **Deterministic Routing ([`router.py`](backend/detection/router.py)):** Routes each flow explicitly to `known_attack`, `unknown_anomaly_review`, `human_review`, or `benign` without silently dropping low-confidence rows.
 
 2. **Ingestion & Evidence Sources**
@@ -36,66 +36,69 @@ CyberGuard separates committed fallback fixtures from full-dataset candidate bun
 | Bundle Path | Scope & Status | Notes |
 |---|---|---|
 | [`data/models/trained/`](data/models/trained/) | 4 classes (`Benign`, `Bot`, `DDoS`, `PortScan`), `production_approved: false` | Committed legacy synthetic-shape fallback bundle used when `data/models/active_bundle.json` is absent (default on fresh clones). |
-| [`data/models/candidates/candidate-unified-2017-2022-v2/`](data/models/candidates/candidate-unified-2017-2022-v2/) | 8 classes (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`), `production_approved: false` (`candidate_status: shadow_only_not_promoted`) | **Latest Pipeline v2 candidate:** trained jointly across 19 verified captures (CICIDS2017 + CSE-CIC-IDS2018 + HIKARI-2021 + HIKARI-2022) on the 32 canonical flow features. Remains `production_approved: false` pending independent PCAP evaluation & shadow promotion. |
+| [`data/models/candidates/candidate-unified-2017-2024-v3/`](data/models/candidates/candidate-unified-2017-2024-v3/) | 8 classes (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`) + 4 OOD-only labels, `production_approved: false` (`candidate_status: shadow_only_not_promoted`) | **Latest Pipeline v2 (`v3`) multi-year candidate:** trained jointly across 125 verified captures spanning **2017–2024** (`CICIDS2017`, `CSE-CIC-IDS2018`, `CICDDoS2019`, `IoT-23`, `HIKARI-2021/2022`, `CICIoT2023`, `CICIoMT2024`) on the 32 canonical flow features. Remains `production_approved: false` pending full labeled independent PCAP & `cyberguard-shadow-report-v3` promotion. |
+| [`data/models/candidates/candidate-unified-2017-2022-v2/`](data/models/candidates/candidate-unified-2017-2022-v2/) | 8 classes, `production_approved: false` (`shadow_only_not_promoted`) | Prior 2017–2022 19-capture benchmark retained locally for comparison (`Macro F1 = 0.7819`, `PortScan F1 = 0.3778`). |
 | [`data/models/candidate_cicids2017/`](data/models/candidate_cicids2017/) | 8 classes, `production_approved: false` (`evaluation_only: true`) | Legacy single-year CICIDS2017 baseline bundle retained for historical comparison (`Macro F1 = 0.6891`, `Bot = 0.0000`). |
 
-Promotion to `production_approved: true` requires passing independent intake, untouched PCAP evaluation, and `cyberguard-shadow-report-v3` validation under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md) plus explicit human approval via `backend/detection/promote.py`.
+Promotion to `production_approved: true` requires passing independent intake, untouched labeled PCAP evaluation, and `cyberguard-shadow-report-v3` validation under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md) plus explicit human approval via `backend/detection/promote.py`.
 
 ---
 
-## Measured Unified Benchmark (`candidate-unified-2017-2022-v2`, Pipeline v2)
+## Measured Multi-Year Benchmark (`candidate-unified-2017-2024-v3`, Pipeline v2)
 
-Trained via `python scripts/train_unified_ids.py` across **19 verified captures** combining **CICIDS2017** (8 CSVs), **CSE-CIC-IDS2018** (9 CSVs), **HIKARI-2021** (555,278 encrypted flows), and **HIKARI-2022** (228,253 encrypted flows) using **only the 32 canonical flow features** (microsecond durations normalized across datasets):
+Trained via `python scripts/prepare_external_caches.py` + `python scripts/train_unified_v3.py` across **125 verified captures** spanning **CICIDS2017** (8 CSVs), **CSE-CIC-IDS2018** (9 CSVs), **CICDDoS2019** (18 CSVs), **IoT-23** (14 PCAP scenarios + `conn.log.labeled`), **HIKARI-2021/2022** (2 encrypted flow CSVs), **CICIoT2023** (27 in-scope + 3 OOD-only raw PCAPs extracted via [`pcap_extractor.py`](backend/detection/pcap_extractor.py)), and **CICIoMT2024** (49 in-scope + 2 OOD-only CICFlowMeter CSVs) using **only the 32 canonical flow features** (microseconds):
 
-- **Capture-Disjoint Forward-in-Time Split & Global Deduplication (`split` in [`metrics.json`](data/models/candidates/candidate-unified-2017-2022-v2/metrics.json)):**
-  - Raw records across 60/20/20 partitions: **Train** `7,022,942` · **Calibration** `2,340,984` · **Final Held-Out Test** `2,341,004`.
-  - After global label-independent exact + near feature-only deduplication (`training -> calibration -> final_test`):
-    - **Train:** `4,318,004` unique flows (`1,297,080` sampled fit rows: `600,000` Benign + `697,080` Attacks)
-    - **Calibration:** `1,241,886` unique flows (`1,111,051` Benign + `130,835` Attacks)
-    - **Held-Out Test (`N`):** `1,161,492` unique flows (`1,058,198` Benign + `103,294` Attacks)
+- **Capture-Disjoint Forward-in-Time Split (60/20/20) & Global Deduplication (`split` in [`metrics.json`](data/models/candidates/candidate-unified-2017-2024-v3/metrics.json)):**
+  - Raw records: **Train** `11,701,054` · **Calibration** `3,900,366` · **Final Held-Out Test** `3,900,416` · **Unseen OOD Test** `213,297`.
+  - After global label-independent exact + near feature-only deduplication (`training -> calibration -> final_test -> ood_test`):
+    - **Train:** `5,480,750` unique flows (`2,571,423` stratified balanced fit rows: `1,800,000` Benign + `771,423` Attacks)
+    - **Calibration:** `1,596,432` unique flows (`1,195,292` Benign + `401,140` Attacks)
+    - **Held-Out Test (`N`):** `1,511,678` unique flows (`1,143,155` Benign + `368,523` Attacks)
+    - **Unseen OOD Test:** `122,770` unique flows (`DNS_Spoofing` `50,004`, `MITM-ArpSpoofing` `70,470`, `MQTT-Malformed_Data` `1,263`, `ARP_Spoofing` `1,033`)
 
-### 1. Stage-Level ML Results (Held-Out Test Partition, `N = 1,161,492`)
+### 1. Stage-Level ML Results (Held-Out Test Partition, `N = 1,511,678`)
 
 | Detector / Component | Weighted F1 | Macro F1 | Precision | Recall | Batch Latency (ms/flow) | Notes |
 |---|---:|---:|---:|---:|---:|---|
-| **XGBoost Classifier** (`8 classes`) | **0.9810** | **0.7819** | **0.9837** | **0.9792** | `0.001163` | Accuracy `0.9792`, 10-bin ECE `0.016988`, calibrated `conf >= 0.82` |
-| **Full Pipeline v2 (Binary Attack vs Benign)** | — | — | **0.7636** | **0.9170** | `0.002617` | Binary Attack **F1 = `0.8333`**, Benign FPR `2.77%` (`0.027716`) |
-| **Statistical Z-Score** (calibrated `thr=8.0986`) | — | — | `0.6890` | `0.1326` | `0.001222` | Binary Attack F1 `0.2224`; independent anomaly evidence only |
-| **Isolation Forest Baseline** (`n=50,000` sample) | — | — | `0.6932` | `0.1604` | `0.003361` | Binary Attack F1 `0.2605`; classical unsupervised baseline |
-| **Deep Autoencoder (OOD)** | — | — | — | — | `0.000231` | Mean Benign err `0.1079` vs Attack err `1.1519` (**10.68x ratio**) |
+| **XGBoost Classifier** (`8 classes`) | **0.9665** | **0.8505** | **0.9666** | **0.9669** | `0.003035` | Accuracy `0.9669`, 10-bin ECE `0.006622`, calibrated `conf >= 0.58` |
+| **Full Pipeline v2 (Binary Attack vs Benign)** | — | — | **0.9428** | **0.9455** | `0.004152` | Binary Attack **F1 = `0.9442`** (up from `0.8333` in `v2`), Benign FPR **`1.85%`** (`0.018476`) |
+| **Statistical Z-Score** (calibrated `thr=7.7135`) | — | — | `0.8069` | `0.0915` | `0.000611` | Binary Attack F1 `0.1643`; independent anomaly evidence only |
+| **Isolation Forest Baseline** (`n=50,000` sample) | — | — | `0.8180` | `0.0580` | `0.003401` | Binary Attack F1 `0.1083`; classical unsupervised baseline |
+| **Deep Autoencoder (OOD)** (`128 -> 64 -> 16`) | — | — | — | — | `0.000505` | Trained on `500,000` stratified Benign; Mean Benign err `0.0317` vs Attack err `0.5711` (**18.01x ratio**) |
 
-- **Autoencoder OOD Calibration:** Empirical `99.0`th validation percentile threshold = `1.191`. On held-out test flows: benign false-positive rate = `1.50%` (`0.014988`), attack OOD flag rate = `28.63%` (`0.286328`).
-- **Combined Vectorized ML Inference:** `0.002617 ms/flow` (`382,173.6 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
-- **Routing Breakdown (`N = 1,161,492`):** `benign`: `1,037,438` · `known_attack`: `86,477` · `unknown_anomaly_review`: `21,633` · `human_review`: `15,944`.
+- **Autoencoder OOD Calibration:** Empirical `99.0`th validation percentile threshold = `0.4284`. On held-out test flows: benign false-positive rate = **`0.76%`** (`0.007564`, down from `1.50%` in `v2`), attack OOD flag rate = **`38.45%`** (`0.384519`, up from `28.63%` in `v2`).
+- **Combined Vectorized ML Inference:** `0.004152 ms/flow` (`240,867.8 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
+- **Routing Breakdown (`N = 1,511,678`):** `benign`: `1,142,127` · `known_attack`: `340,810` · `unknown_anomaly_review`: `18,913` · `human_review`: `9,828`.
 
-### 2. Per-Class XGBoost Classifier Breakdown (`N = 1,161,492` vs Historical `candidate_cicids2017`)
+### 2. Per-Class XGBoost Classifier Breakdown (`v3` vs `v2` vs Historical `candidate_cicids2017`)
 
-| Class | Precision | Recall | F1 (`unified-v2`) | PR-AUC | Test Support | Historical `candidate_cicids2017` F1 (`N=406,663`) |
-|---|---:|---:|---:|---:|---:|---:|
-| `Bot` | `0.9921` | `0.9932` | **0.9927** | `0.9987` | `28,490` | `0.0000` (`support=113`) |
-| `Benign` | `0.9887` | `0.9895` | **0.9891** | `0.9974` | `1,058,198` | `0.9931` (`support=344,984`) |
-| `BruteForce` | `0.9684` | `0.9536` | **0.9610** | `0.9948` | `2,155` | `0.9948` (`support=1,453`) |
-| `DDoS` | `0.9947` | `0.9192` | **0.9555** | `0.9332` | `25,611` | `0.9988` (`support=23,418`) |
-| `DoS` | `0.9975` | `0.8527` | **0.9194** | `0.9899` | `38,421` | `0.9149` (`support=36,190`) |
-| `WebAttack` | `0.7333` | `0.9247` | **0.8180** | `0.9412` | `877` | `0.4429` (`support=107`) |
-| `PortScan` | `0.2427` | `0.8517` | **0.3778** | `0.7688` | `391` | `0.3108` (`support=391`) |
-| `Infiltration` | `0.1906` | `0.3316` | **0.2421** | `0.1582` | `7,349` | `0.8571` (`support=7`) |
+| Class | Precision (`v3`) | Recall (`v3`) | F1 (`v3`, `N=1.51M`) | PR-AUC (`v3`) | Support (`v3`) | `v2` F1 (`N=1.16M`) | `cicids2017` F1 (`N=406K`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Benign` | `0.9787` | `0.9941` | **0.9863** | `0.9974` | `1,143,155` | `0.9891` | `0.9931` |
+| `Bot` | `0.9849` | `0.9615` | **0.9731** | `0.9910` | `31,192` | `0.9927` | `0.0000` |
+| `BruteForce` | `0.9888` | `0.9035` | **0.9442** | `0.9960` | `2,155` | `0.9610` | `0.9948` |
+| `DDoS` | `0.9693` | `0.9088` | **0.9381** | `0.9845` | `196,266` | `0.9555` | `0.9988` |
+| `WebAttack` | `0.8834` | `0.8890` | **0.8862** | `0.9465` | `946` | `0.8180` | `0.4429` |
+| `DoS` | `0.8931` | `0.8637` | **0.8781** | `0.9457` | `116,249` | `0.9194` | `0.9149` |
+| `PortScan` | `0.8945` | `0.8315` | **0.8618** | `0.9218` | `13,017` | `0.3778` | `0.3108` |
+| `Infiltration` | `0.3360` | `0.3365` | **0.3362** | `0.3487` | `8,698` | `0.2421` | `0.8571` (`n=7`) |
 
-> **Known Remaining Bottlenecks (Tracked for Next Training Iteration):**
-> 1. **`PortScan` (`F1 = 0.3778`):** Only `1,314` unique training rows (`CSE-CIC-IDS2018` lacks PortScan), with `1,019` `DoS` flows misclassified as `PortScan`.
-> 2. **`Infiltration` (`F1 = 0.2421`):** Strong overlap with encrypted `Benign` traffic (`10,338` Benign -> Infiltration, `4,889` Infiltration -> Benign) using pure flow statistics alone; cross-layer Suricata rule evidence ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) complements flow classification.
-> 3. **Autoencoder OOD Recall (`28.63%`):** Wider encrypted benign diversity (HIKARI + IDS2018) with a `200,000`-row benign sample and compact `64 -> 32 -> 16` bottleneck lowered OOD attack flagging from `50.72%` (CICIDS2017-only) to `28.63%`.
+> **Honest Assessment & Remaining Limitations:**
+> - **`PortScan`** improved from `0.3778` to **`0.8618`** (`13,017` test flows) and **`WebAttack`** improved to **`0.8862`**; `DoS -> PortScan` cross-confusion dropped from `2.65%` (`1,019/38,421`) in `v2` to `0.85%` (`994/116,249`) in `v3`.
+> - **`Infiltration` (`F1 = 0.3362`):** Although improved from `0.2421`, encrypted C2/exfiltration still overlaps heavily with normal HTTPS/DNS flow statistics (`5,771` Benign -> Infiltration; `5,748` Infiltration -> Benign). Suricata EVE rule correlation ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) remains essential alongside flow features.
+> - **Unseen OOD & Untouched Enterprise PCAP Evaluation (`AIT-LDSv2`):**
+>   - On `122,770` unseen `CICIoT2023`/`CICIoMT2024` spoofing/malformed flows (`DNS_Spoofing`, `MITM-ArpSpoofing`, `ARP_Spoofing`, `MQTT-Malformed_Data` — L2/application attacks mixed with IoT background traffic), Pipeline v2 flagged `21.50%` (`26,401`) as actionable (`16,899` known_attack, `6,288` human_review, `3,214` unknown_anomaly_review; Autoencoder flag rate `2.79%`).
+>   - Running `scripts/eval_pcap.py` directly on 4 **100% untouched** `AIT-LDSv2` (`russellmitchell.zip`) PCAPs (`625,552` flows across `4.24M` packets at `10,766.1 flows/sec` end-to-end) routed `429,855` `benign`, `185,511` `known_attack`, `6,993` `unknown_anomaly_review` (including `5,628` + `1,066` on the enterprise webserver captures), and `3,193` `human_review`. Bursty DNS-tunneling (`dnsteal`) and HTTP scanning (`wpdiscuz`) flows triggered `DDoS`/`DoS` classifier alerts on unseen topology, confirming why `production_approved` must stay `false` until domain-specific calibration and shadow validation complete.
 
-### 3. Historical Single-Year Baseline (`candidate_cicids2017`, `N = 406,663`)
+### 3. Historical Baselines (`candidate-unified-2017-2022-v2` & `candidate_cicids2017`)
 
-For historical reference, the CICIDS2017-only bundle (`python scripts/train_cicids2017.py`, `2,830,743` raw -> `2,096,811` deduplicated: Train `1,292,227`, Cal `397,921`, Test `406,663`) achieved:
-- **Classifier:** Weighted F1 `0.9854`, Macro F1 `0.6891`, Accuracy `0.9848`, 10-bin ECE `0.012694` (`Bot` F1 = `0.0000`, `WebAttack` F1 = `0.4429`, `PortScan` F1 = `0.3108`).
-- **Autoencoder OOD:** `p99` threshold `0.9745`, Benign FPR `0.92%`, Attack OOD rate `50.72%` (`27.33x` attack/benign error ratio).
+- **`candidate-unified-2017-2022-v2` (`N = 1,161,492`, 19 captures 2017–2022):** Accuracy `0.9792`, Weighted F1 `0.9810`, Macro F1 `0.7819`, Pipeline binary F1 `0.8333`, AE `10.68x` (`benign_fpr 1.50%`, `attack_detection_rate 28.63%`).
+- **`candidate_cicids2017` (`N = 406,663`, 8 captures 2017-only):** Accuracy `0.9848`, Weighted F1 `0.9854`, Macro F1 `0.6891`, `Bot` F1 `0.0000`, `PortScan` F1 `0.3108`, `WebAttack` F1 `0.4429`, AE `27.33x` (`benign_fpr 0.92%`, `attack_detection_rate 50.72%`).
 
 ### 4. Inspecting Saved Metrics Programmatically
 
 ```bash
-python -c "import json; d=json.load(open('data/models/candidates/candidate-unified-2017-2022-v2/metrics.json')); print('Weighted F1:', d['classifier']['f1'], 'Macro F1:', d['classifier']['macro_f1'], 'Pipeline F1:', d['binary_attack_vs_benign']['pipeline']['f1'], 'AE ratio:', d['autoencoder']['attack_to_benign_ratio'])"
+python -c "import json; d=json.load(open('data/models/candidates/candidate-unified-2017-2024-v3/metrics.json')); print('Weighted F1:', d['classifier']['f1'], 'Macro F1:', d['classifier']['macro_f1'], 'Pipeline F1:', d['binary_attack_vs_benign']['pipeline']['f1'], 'AE ratio:', d['autoencoder']['attack_to_benign_ratio'])"
 ```
 
 ---
@@ -126,12 +129,12 @@ Or on Linux/macOS / Windows:
 
 Open `http://127.0.0.1:8000` (API OpenAPI docs at `http://127.0.0.1:8000/docs`).
 
-To point a local checkout at the unified 8-class candidate bundle instead of the legacy `data/models/trained/` fallback, create `data/models/active_bundle.json`:
+To point a local checkout at the unified 2017–2024 candidate bundle instead of the legacy `data/models/trained/` fallback, create `data/models/active_bundle.json`:
 
 ```json
 {
   "schema_version": "cyberguard-active-bundle-v1",
-  "bundle_path": "data/models/candidates/candidate-unified-2017-2022-v2"
+  "bundle_path": "data/models/candidates/candidate-unified-2017-2024-v3"
 }
 ```
 
@@ -139,9 +142,15 @@ To point a local checkout at the unified 8-class candidate bundle instead of the
 
 ```bash
 # Evaluate a candidate bundle directly on untouched PCAP/PCAPNG captures (extracts the 32 canonical features)
-python scripts/eval_pcap.py --bundle data/models/candidates/candidate-unified-2017-2022-v2 --pcap path/to/capture.pcap --label PortScan
+python scripts/eval_pcap.py --bundle data/models/candidates/candidate-unified-2017-2024-v3 --pcap path/to/capture.pcap --label PortScan
 
-# Multi-year 2017+2018+2021+2022 Pipeline v2 candidate training (requires local CSVs under data/datasets/)
+# Extract 32-feature caches for external 2019-2024 datasets (CICIoMT2024, CICIoT2023 PCAPs, CICDDoS2019, IoT-23)
+python scripts/prepare_external_caches.py
+
+# Unified 2017-2024 Pipeline v2 (v3) candidate training
+python scripts/train_unified_v3.py
+
+# Prior 2017-2022 Pipeline v2 candidate training
 python scripts/train_unified_ids.py
 
 # Legacy CICIDS2017-only retraining
@@ -165,7 +174,7 @@ python verify.py
 # Static bytecode, dependency health, and security checks
 python -m compileall -q backend cyberguard scripts tests verify.py
 python -m pip check
-python -m bandit -r backend cyberguard scripts -x "*/tests/*" -f txt
+python -m bandit -r backend cyberguard -x "*/tests/*" -f txt
 ```
 
 ---

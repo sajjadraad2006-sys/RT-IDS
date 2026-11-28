@@ -57,6 +57,11 @@ FEATURE_ALIASES: dict[str, str] = {
     "TotLen Bwd Pkts": "total_bwd_bytes",
     "Flow Pkts/s": "packets_per_sec",
     "Flow Byts/s": "bytes_per_sec",
+    # CICIoMT2024 CICFlowMeter spellings
+    "Total Fwd Packet": "total_fwd_packets",
+    "Total Bwd packets": "total_bwd_packets",
+    "Total Length of Fwd Packet": "total_fwd_bytes",
+    "Total Length of Bwd Packet": "total_bwd_bytes",
     # Packet size
     "Fwd Packet Length Mean": "fwd_packet_length_mean",
     "Bwd Packet Length Mean": "bwd_packet_length_mean",
@@ -105,6 +110,8 @@ FEATURE_ALIASES: dict[str, str] = {
     "Fwd IAT Mean": "fwd_iat_mean",
     "Init Fwd Win Byts": "init_win_bytes_fwd",
     "Init Bwd Win Byts": "init_win_bytes_bwd",
+    "FWD Init Win Bytes": "init_win_bytes_fwd",
+    "Bwd Init Win Bytes": "init_win_bytes_bwd",
     # Headers
     "Fwd Header Length": "fwd_header_len",
     "Fwd Header Length.1": "fwd_header_len",

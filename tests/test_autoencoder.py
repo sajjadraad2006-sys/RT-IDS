@@ -118,6 +118,22 @@ def test_fit_handles_remainder_one_batchnorm(tmp_path):
         X_benign, X_val, epochs=2, batch=16
     )
     assert ae.threshold is not None and np.isfinite(ae.threshold)
+
+
+def test_custom_hidden_dims_save_and_load(tmp_path):
+    rng = np.random.default_rng(11)
+    X_benign = rng.normal(0, 1, size=(512, N_FEATURES))
+    X_val = rng.normal(0, 1, size=(128, N_FEATURES))
+    ae = AutoencoderDetector(
+        n_features=N_FEATURES, quantile=99.0, hidden_dims=(128, 64, 16), dropout=0.05
+    ).fit(X_benign, X_val, epochs=2, batch=128)
+    path = tmp_path / "ae_wide.pt"
+    ae.save(path)
+
+    loaded = AutoencoderDetector(n_features=N_FEATURES).load(path, N_FEATURES)
+    assert loaded.hidden_dims == (128, 64, 16)
+    assert abs(loaded.threshold - ae.threshold) < 1e-5
+    np.testing.assert_allclose(loaded.score_batch(X_val), ae.score_batch(X_val), rtol=1e-5, atol=1e-5)
     assert ae.net is not None and not ae.net.training
 
     path = tmp_path / "ae_bn.pt"

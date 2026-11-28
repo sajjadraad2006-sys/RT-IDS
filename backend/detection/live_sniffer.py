@@ -260,6 +260,9 @@ class FlowRecord:
             "dst_ip": str(self.key[1]),
             "src_port": float(self.key[2]),
             "dst_port": float(self.key[3]),
+            "proto": float(self.key[4]),
+            "start_time": float(self.start_time),
+            "last_time": float(self.last_time),
             # CICFlowMeter aliases for tabular compatibility
             "Destination Port": float(self.key[3]),
             "Flow Duration": float(duration_us),
