@@ -142,6 +142,7 @@ class DetectionPipeline:
         self.stat = stat
         self.clf = clf
         self.ae = ae
+        self.feature_names = list(getattr(normalizer, "feature_names", FEATURE_NAMES))
         self.artifact_metadata = dict(artifact_metadata or {})
         self.artifact_pipeline_version = str(
             self.artifact_metadata.get("pipeline_version", LEGACY_PIPELINE_VERSION)
@@ -186,7 +187,7 @@ class DetectionPipeline:
         pairs: list[tuple[str, float]] = []
         detailed: list[dict[str, float | str]] = []
         for index in order:
-            name = FEATURE_NAMES[int(index)]
+            name = self.feature_names[int(index)] if int(index) < len(self.feature_names) else f"feature_{int(index)}"
             z_score = max(0.0, _finite(z_values[index]))
             observed = _finite(raw[index])
             normalized_value = _finite(normalized[index])
@@ -307,7 +308,7 @@ class DetectionPipeline:
         if not flows:
             return []
         started = time.perf_counter()
-        raw = extract_features_matrix(flows)
+        raw = extract_features_matrix(flows, feature_names=self.feature_names)
         normalized = self.normalizer.transform(raw)
 
         # Pipeline v2 invariant: classification happens before routing for all

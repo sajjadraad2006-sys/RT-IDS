@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.detection.features import FEATURE_NAMES, extract_features_matrix
+from backend.detection.features import FEATURE_NAMES, FEATURE_NAMES_V4, extract_features_matrix
 from backend.detection.live_sniffer import LiveFlowSniffer
 from backend.detection.pcap_extractor import (
     export_pcap_to_npz,
@@ -191,3 +191,206 @@ def test_export_pcap_to_npz_and_eval_pcap_cli(tmp_path):
     assert report["total_flows"] == 4
     assert report["production_approved"] is False
     assert "labeled_metrics" in report
+
+
+def test_benchmark_label_adapters_ait_and_ctu13(tmp_path):
+    from backend.detection.benchmark_labels import (
+        Ctu13BinetflowIndex,
+        label_ait_russellmitchell_flow,
+    )
+
+    # AIT-LDSv2 dnsteal exfil, foothold scan, webattack, escalate reverse shell, and benign background
+    assert label_ait_russellmitchell_flow(
+        {"src_ip": "192.168.231.254", "dst_ip": "192.168.230.122", "src_port": 51000, "dst_port": 53},
+        1642683000.0,
+    ) == "Infiltration"
+    assert label_ait_russellmitchell_flow(
+        {"src_ip": "10.9.0.10", "dst_ip": "10.143.2.4", "src_port": 41234, "dst_port": 80},
+        1642994000.0,
+    ) == "PortScan"
+    assert label_ait_russellmitchell_flow(
+        {"src_ip": "10.9.0.10", "dst_ip": "10.143.2.4", "src_port": 41235, "dst_port": 443},
+        1642996700.0,
+    ) == "WebAttack"
+    assert label_ait_russellmitchell_flow(
+        {"src_ip": "192.168.230.4", "dst_ip": "192.168.230.122", "src_port": 43480, "dst_port": 47124},
+        1642999025.0,
+    ) == "Infiltration"
+    assert label_ait_russellmitchell_flow(
+        {"src_ip": "10.143.2.91", "dst_ip": "172.19.130.68", "src_port": 52000, "dst_port": 443},
+        1642685000.0,
+    ) == "Benign"
+
+    # CTU-13 .binetflow index
+    bf = tmp_path / "sample.binetflow"
+    bf.write_text(
+        "StartTime,Dur,Proto,SrcAddr,Sport,Dir,DstAddr,Dport,State,sTos,dTos,TotPkts,TotBytes,SrcBytes,Label\n"
+        "2011/08/15 10:00:00.0,1.0,tcp,147.32.84.165,1025,->,147.32.80.9,80,FSPA,0,0,10,1000,500,flow=From-Botnet-V45-TCP-HTTP\n"
+        "2011/08/15 10:00:01.0,0.5,udp,147.32.84.170,50000,<->,8.8.8.8,53,CON,0,0,2,180,90,flow=Background-UDP\n",
+        encoding="utf-8",
+    )
+    idx = Ctu13BinetflowIndex(bf)
+    assert idx.label_flow({"src_ip": "147.32.84.165", "dst_ip": "147.32.80.9", "src_port": 1025, "dst_port": 80, "proto": 6}) == "Bot"
+    assert idx.label_flow({"src_ip": "147.32.84.170", "dst_ip": "8.8.8.8", "src_port": 50000, "dst_port": 53, "proto": 17}) == "Benign"
+
+
+def _arp_frame(sender_mac: bytes, sender_ip: str, target_ip: str, op: int = 2) -> bytes:
+    eth_hdr = b"\xff\xff\xff\xff\xff\xff" + sender_mac + b"\x08\x06"
+    arp_body = (
+        struct.pack("!HHBBH", 1, 0x0800, 6, 4, op)
+        + sender_mac
+        + socket.inet_aton(sender_ip)
+        + b"\x00\x00\x00\x00\x00\x00"
+        + socket.inet_aton(target_ip)
+    )
+    return eth_hdr + arp_body
+
+
+def test_v4_pcap_extractor_matches_live_sniffer_and_detects_ot_arp(tmp_path):
+    """Prove exact 46-feature parity between pcap_extractor and LiveFlowSniffer, plus Modbus/ARP signals."""
+    t0 = 1700003000.0
+    # Modbus/TCP read coils (FC 0x01) then write single coil (FC 0x05) on port 502
+    mb_read = struct.pack("!HHHBBHH", 1, 0, 6, 1, 0x01, 0, 8)
+    mb_write = struct.pack("!HHHBBHH", 2, 0, 6, 1, 0x05, 0, 0xFF00)
+
+    frames = [
+        (t0, _ipv4_tcp_frame("10.10.0.5", "10.10.0.20", 45000, 502, 0x02, payload=b"")),
+        (t0 + 0.01, _ipv4_tcp_frame("10.10.0.20", "10.10.0.5", 502, 45000, 0x12, payload=b"")),
+        (t0 + 0.02, _ipv4_tcp_frame("10.10.0.5", "10.10.0.20", 45000, 502, 0x18, payload=mb_read)),
+        (t0 + 0.03, _ipv4_tcp_frame("10.10.0.5", "10.10.0.20", 45000, 502, 0x18, payload=mb_write)),
+        (t0 + 0.04, _ipv4_tcp_frame("10.10.0.5", "10.10.0.20", 45000, 502, 0x11, payload=b"")),
+    ]
+    pcap_path = tmp_path / "modbus_v4.pcap"
+    _write_classic_pcap(pcap_path, frames)
+
+    X_pcap, _, _, stats = extract_pcap_flows(pcap_path, schema_version="v4")
+    assert stats.flows_extracted == 1
+    assert X_pcap.shape == (1, len(FEATURE_NAMES_V4))
+
+    live_flushed = []
+    sniffer = LiveFlowSniffer(on_flow_flushed=live_flushed.append)
+    for ts, raw in frames:
+        pkt = sniffer.parse_ipv4_packet(raw, has_ethernet=True)
+        assert pkt is not None
+        sniffer.process_packet(
+            *pkt,
+            timestamp=ts,
+            header_len=pkt.header_len,
+            l4_payload_len=pkt.l4_payload_len,
+            src_mac=pkt.src_mac,
+            ot_func_code=pkt.ot_func_code,
+            ot_is_read=pkt.ot_is_read,
+            ot_is_write=pkt.ot_is_write,
+        )
+    sniffer.flush_expired_flows(now=t0 + 20.0)
+    X_live = extract_features_matrix(live_flushed, feature_names=FEATURE_NAMES_V4)
+    np.testing.assert_allclose(X_pcap, X_live, rtol=1e-6, atol=1e-6)
+
+    assert X_pcap[0, FEATURE_NAMES_V4.index("is_ics_ot_port")] == 1.0
+    assert X_pcap[0, FEATURE_NAMES_V4.index("dst_port_category")] == 2.0
+    assert X_pcap[0, FEATURE_NAMES_V4.index("ics_write_vs_read_ratio")] == pytest.approx(0.5, abs=1e-6)
+    assert X_pcap[0, FEATURE_NAMES_V4.index("ics_func_code_novelty")] == 1.0
+    assert X_pcap[0, FEATURE_NAMES_V4.index("zero_payload_pkt_ratio")] == pytest.approx(3.0 / 5.0, abs=1e-6)
+
+    # ARP spoofing: two distinct MACs claim 10.10.0.1 within 60s
+    arp_pcap = tmp_path / "arp_spoof.pcap"
+    _write_classic_pcap(
+        arp_pcap,
+        [
+            (t0, _arp_frame(b"\xaa\x00\x00\x00\x00\x01", "10.10.0.1", "10.10.0.20")),
+            (t0 + 1.0, _arp_frame(b"\xbb\x00\x00\x00\x00\x02", "10.10.0.1", "10.10.0.20")),
+        ],
+    )
+    X_arp, _, _, st_arp = extract_pcap_flows(arp_pcap, schema_version="v4")
+    assert st_arp.flows_extracted == 1
+    assert X_arp[0, FEATURE_NAMES_V4.index("transport_proto_code")] == 4.0
+    assert X_arp[0, FEATURE_NAMES_V4.index("l2_mac_ip_changes_win")] >= 1.0
+
+
+def test_v4_bundle_end_to_end_eval_and_site_local_recalibration(tmp_path):
+    """Verify full v4 46-feature bundle manifest validation, eval_pcap, and site-local recalibration."""
+    from backend.detection.autoencoder import AutoencoderDetector
+    from backend.detection.classifier import AttackClassifier
+    from backend.detection.features import FEATURE_SCHEMA_V4
+    from backend.detection.integrity import (
+        COVERAGE_CONTRACT_VERSION,
+        PIPELINE_V2_VERSION,
+        ROUTING_V2_SCHEMA_VERSION,
+        validate_artifact_bundle,
+        write_artifact_manifest,
+    )
+    from backend.detection.normalizer import Normalizer
+    from backend.detection.statistical import StatisticalFilter
+    from scripts.recalibrate_autoencoder import recalibrate_site_local_bundle
+
+    t0 = 1700004000.0
+    frames = [
+        (t0 + i * 0.1, _ipv4_tcp_frame("10.2.0.2", "10.2.0.10", 40000 + i, 502, 0x02, payload=b""))
+        for i in range(25)
+    ]
+    pcap_path = tmp_path / "site_benign.pcap"
+    _write_classic_pcap(pcap_path, frames)
+
+    rng = np.random.default_rng(31)
+    n_v4 = len(FEATURE_NAMES_V4)
+    X_tr = np.vstack([rng.normal(0, 0.5, size=(120, n_v4)), rng.normal(4.0, 0.5, size=(40, n_v4))])
+    y_tr = np.array(["Benign"] * 120 + ["DDoS"] * 40)
+
+    bundle_dir = tmp_path / "v4_bundle"
+    bundle_dir.mkdir()
+    norm = Normalizer(log_transform_skewed=True, feature_names=FEATURE_NAMES_V4).fit(X_tr[:120])
+    Xn = norm.transform(X_tr)
+    stat = StatisticalFilter(threshold=5.0).fit(Xn[:120])
+    clf = AttackClassifier(confidence_threshold=0.6).fit(Xn, y_tr, n_estimators=15, max_depth=3)
+    ae = AutoencoderDetector(
+        n_v4, quantile=99.0, hidden_dims=(64, 32, 8), architecture="hybrid_res_ae", n_latent_clusters=4
+    ).fit(Xn[:100], Xn[100:120], epochs=3, batch=32)
+
+    norm.save(bundle_dir / "normalizer.pkl")
+    stat.save(bundle_dir / "statistical.pkl")
+    clf.save(bundle_dir / "classifier.pkl")
+    ae.save(bundle_dir / "autoencoder.pt")
+
+    write_artifact_manifest(
+        bundle_dir,
+        dataset_entries=[{"id": "synth_v4", "sha256": "0" * 64}],
+        metrics={"test": True},
+        classes=list(clf.classes_),
+        abstention_threshold=clf.confidence_threshold,
+        code_revision="test",
+        production_approved=False,
+        autoencoder_metadata={"threshold": float(ae.threshold)},
+        coverage_contract={
+            "schema_version": COVERAGE_CONTRACT_VERSION,
+            "trained_supported_labels": sorted(clf.classes_),
+            "evaluated_labels": sorted(clf.classes_),
+            "ood_only_labels": [],
+            "unsupported_labels": [],
+            "telemetry_profile": "unified-cps-46features-v4",
+        },
+        pipeline_version=PIPELINE_V2_VERSION,
+        routing_schema_version=ROUTING_V2_SCHEMA_VERSION,
+        routing_calibration={
+            "known_attack_confidence_threshold": float(clf.confidence_threshold),
+            "statistical_anomaly_threshold": float(stat.threshold),
+            "autoencoder_error_threshold": float(ae.threshold),
+            "calibration_source": "unit_test",
+            "calibration_dataset_hashes": {"synth_v4": "0" * 64},
+        },
+        evaluation_only=True,
+        feature_schema_version=FEATURE_SCHEMA_V4,
+    )
+    validate_artifact_bundle(bundle_dir)
+
+    report = evaluate_pcaps(bundle_dir, [(pcap_path, "Benign")])
+    assert report["total_flows"] == 25
+
+    out_bundle = tmp_path / "v4_sitelocal"
+    summary = recalibrate_site_local_bundle(
+        bundle_dir, [pcap_path], output_bundle=out_bundle, quantile=99.0, n_clusters=2, train_fraction=1.0
+    )
+    assert summary["samples"] == 25
+    validate_artifact_bundle(out_bundle)
+
+
+

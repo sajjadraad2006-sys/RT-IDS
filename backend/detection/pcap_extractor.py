@@ -11,6 +11,7 @@ import collections
 from dataclasses import dataclass
 import gzip
 import hashlib
+import itertools
 import json
 import logging
 from pathlib import Path
@@ -20,8 +21,8 @@ from typing import BinaryIO, Iterator
 import numpy as np
 
 from .deduplication import canonical_feature_hashes
-from .features import FEATURE_NAMES, extract_features_matrix
-from .live_sniffer import FlowRecord, LiveFlowSniffer
+from .features import FEATURE_NAMES, FEATURE_NAMES_V4, extract_features_matrix
+from .live_sniffer import FlowContextTracker, FlowRecord, LiveFlowSniffer
 
 log = logging.getLogger("cyberguard.detection.pcap_extractor")
 
@@ -57,11 +58,14 @@ def _open_capture_stream(path: Path) -> BinaryIO:
     return path.open("rb")
 
 
-def _strip_link_layer(frame: bytes, link_type: int, endian: str = "<") -> bytes | None:
-    """Strip link-layer framing and return raw IPv4 bytes, or None if non-IPv4."""
+def _parse_link_layer(
+    frame: bytes, link_type: int, endian: str = "<"
+) -> tuple[int, bytes | None, bytes] | None:
+    """Parse link-layer framing into ``(ethertype, src_mac, l3_payload)``."""
     if link_type == 1:  # Ethernet II (+ optional 802.1Q / QinQ VLAN tags)
         if len(frame) < 14:
             return None
+        src_mac = frame[6:12]
         ethertype = struct.unpack("!H", frame[12:14])[0]
         offset = 14
         while ethertype in (0x8100, 0x88A8, 0x9100):
@@ -69,31 +73,41 @@ def _strip_link_layer(frame: bytes, link_type: int, endian: str = "<") -> bytes 
                 return None
             ethertype = struct.unpack("!H", frame[offset + 2 : offset + 4])[0]
             offset += 4
-        if ethertype != 0x0800:
+        if ethertype not in (0x0800, 0x0806):
             return None
-        return frame[offset:]
+        return ethertype, src_mac, frame[offset:]
     if link_type in (12, 101):  # Raw IPv4
         if not frame or (frame[0] >> 4) != 4:
             return None
-        return frame
+        return 0x0800, None, frame
     if link_type == 0:  # BSD Null / Loopback
         if len(frame) < 4:
             return None
         family = struct.unpack(endian + "I", frame[:4])[0]
         if family not in (2, 24, 28, 30) and socket_endian_af_inet(frame[:4]):
-            return frame[4:]
-        return frame[4:] if family == 2 else None
+            return 0x0800, None, frame[4:]
+        return (0x0800, None, frame[4:]) if family == 2 else None
     if link_type == 113:  # Linux cooked SLL v1
         if len(frame) < 16:
             return None
         proto = struct.unpack("!H", frame[14:16])[0]
-        return frame[16:] if proto == 0x0800 else None
+        src_mac = frame[6:12] if len(frame) >= 12 else None
+        return (proto, src_mac, frame[16:]) if proto in (0x0800, 0x0806) else None
     if link_type == 276:  # Linux cooked SLL v2
         if len(frame) < 20:
             return None
         proto = struct.unpack("!H", frame[0:2])[0]
-        return frame[20:] if proto == 0x0800 else None
+        src_mac = frame[12:18] if len(frame) >= 18 else None
+        return (proto, src_mac, frame[20:]) if proto in (0x0800, 0x0806) else None
     return None
+
+
+def _strip_link_layer(frame: bytes, link_type: int, endian: str = "<") -> bytes | None:
+    """Strip link-layer framing and return raw IPv4 bytes, or None if non-IPv4."""
+    parsed = _parse_link_layer(frame, link_type, endian)
+    if parsed is None or parsed[0] != 0x0800:
+        return None
+    return parsed[2]
 
 
 def socket_endian_af_inet(prefix: bytes) -> bool:
@@ -251,8 +265,9 @@ def extract_pcap_flows(
     max_active_flows: int = 100_000,
     max_flows: int | None = None,
     filter_lan_noise: bool = False,
+    schema_version: str = "v1",
 ) -> tuple[np.ndarray, np.ndarray, list[dict], PcapExtractionStats]:
-    """Stream a PCAP/PCAPNG file into canonical N x 32 float32 flow features.
+    """Stream a PCAP/PCAPNG file into canonical float32 flow features (N x 32 for v1, N x 46 for v4).
 
     Args:
         pcap_path: Path to ``.pcap``, ``.pcapng``, or ``.pcap.gz`` file.
@@ -262,11 +277,15 @@ def extract_pcap_flows(
         max_active_flows: Bounded flow-table limit for multi-GB captures.
         max_flows: Optional cap on total flushed flows returned.
         filter_lan_noise: Whether to skip mDNS/SSDP/LLMNR/NetBIOS multicast/broadcast noise.
+        schema_version: ``"v1"`` (32 features) or ``"v4"`` (46 CPS/OT/L2/temporal features).
 
     Returns:
         ``(X_matrix, timestamps_ns, flow_dicts, stats)``
     """
+    is_v4 = schema_version == "v4"
+    target_features = FEATURE_NAMES_V4 if is_v4 else FEATURE_NAMES
     parser = LiveFlowSniffer(idle_timeout_sec=idle_timeout_sec, active_timeout_sec=active_timeout_sec)
+    context_tracker = FlowContextTracker()
     active_flows: dict[tuple[str, str, int, int, int], FlowRecord] = {}
     closed_flows: collections.OrderedDict[tuple[str, str, int, int, int], float] = collections.OrderedDict()
     flushed_dicts: list[dict] = []
@@ -285,7 +304,7 @@ def extract_pcap_flows(
             closed_flows.popitem(last=False)
 
     def _flush_record(flow: FlowRecord) -> None:
-        feat = flow.to_feature_dict()
+        feat = flow.to_feature_dict(context_tracker=context_tracker)
         flushed_dicts.append(feat)
         flushed_ts_ns.append(int(flow.start_time * 1e9))
 
@@ -304,14 +323,119 @@ def extract_pcap_flows(
                 if max_flows is not None and len(flushed_dicts) >= max_flows:
                     return
 
+    def _ingest_packet(
+        *,
+        src_ip: str,
+        dst_ip: str,
+        src_port: int,
+        dst_port: int,
+        proto: int,
+        length: int,
+        tcp_flags: int,
+        win_size: int,
+        ts: float,
+        header_len: int,
+        l4_payload_len: int | None,
+        ot_func_code: int | None,
+        ot_is_read: bool,
+        ot_is_write: bool,
+    ) -> bool:
+        nonlocal teardown_absorbed
+        fwd_key = (src_ip, dst_ip, src_port, dst_port, proto)
+        rev_key = (dst_ip, src_ip, dst_port, src_port, proto)
+
+        if fwd_key not in active_flows and rev_key not in active_flows:
+            closed_at = closed_flows.get(fwd_key) or closed_flows.get(rev_key)
+            if closed_at is not None and (ts - closed_at) <= time_wait_sec:
+                if (tcp_flags & 0x10) and not (tcp_flags & 0x02):
+                    teardown_absorbed += 1
+                    return False
+
+        if fwd_key in active_flows:
+            flow = active_flows[fwd_key]
+            flow.update(
+                length, is_fwd=True, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts,
+                header_len=header_len, l4_payload_len=l4_payload_len,
+                ot_func_code=ot_func_code, ot_is_read=ot_is_read, ot_is_write=ot_is_write,
+            )
+            flow_key = fwd_key
+        elif rev_key in active_flows:
+            flow = active_flows[rev_key]
+            flow.update(
+                length, is_fwd=False, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts,
+                header_len=header_len, l4_payload_len=l4_payload_len,
+                ot_func_code=ot_func_code, ot_is_read=ot_is_read, ot_is_write=ot_is_write,
+            )
+            flow_key = rev_key
+        else:
+            if len(active_flows) >= max_active_flows:
+                evict_n = max(1, max_active_flows // 20)
+                for old_key in list(itertools.islice(active_flows.keys(), evict_n)):
+                    old_rec = active_flows.pop(old_key, None)
+                    if old_rec is not None:
+                        _flush_record(old_rec)
+                        if max_flows is not None and len(flushed_dicts) >= max_flows:
+                            return True
+                if max_flows is not None and len(flushed_dicts) >= max_flows:
+                    return True
+            context_tracker.record_flow_start(src_ip, dst_ip, dst_port, ts)
+            flow = FlowRecord(fwd_key, is_forward=True, timestamp=ts)
+            flow.update(
+                length, is_fwd=True, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts,
+                header_len=header_len, l4_payload_len=l4_payload_len,
+                ot_func_code=ot_func_code, ot_is_read=ot_is_read, ot_is_write=ot_is_write,
+            )
+            active_flows[fwd_key] = flow
+            flow_key = fwd_key
+
+        if flow.rst_seen or (flow.fin_fwd and flow.fin_bwd) or (flow.bwd_packets == 0 and flow.fin_fwd):
+            popped = active_flows.pop(flow_key, None)
+            if popped is not None:
+                _flush_record(popped)
+                _record_closed(fwd_key, rev_key, ts)
+                if max_flows is not None and len(flushed_dicts) >= max_flows:
+                    return True
+        return False
+
     for ts, frame, link_type, endian in iter_pcap_packets(pcap_path):
         packets_total += 1
-        ip_bytes = _strip_link_layer(frame, link_type, endian)
-        if ip_bytes is None:
+        link_parsed = _parse_link_layer(frame, link_type, endian)
+        if link_parsed is None:
             packets_skipped += 1
             continue
+        ethertype, src_mac, l3_bytes = link_parsed
 
-        parsed = parser.parse_ipv4_packet(ip_bytes, has_ethernet=False)
+        if ethertype == 0x0806:
+            arp_parsed = parser.parse_arp_packet(l3_bytes, src_mac=src_mac)
+            if arp_parsed is None:
+                packets_skipped += 1
+                continue
+            sender_ip, target_ip, sender_mac = arp_parsed
+            context_tracker.record_packet_l2(sender_ip, sender_mac, ts)
+            if not is_v4:
+                packets_skipped += 1
+                continue
+            stop = _ingest_packet(
+                src_ip=sender_ip,
+                dst_ip=target_ip,
+                src_port=0,
+                dst_port=0,
+                proto=0,
+                length=len(l3_bytes),
+                tcp_flags=0,
+                win_size=0,
+                ts=ts,
+                header_len=len(l3_bytes),
+                l4_payload_len=0,
+                ot_func_code=None,
+                ot_is_read=False,
+                ot_is_write=False,
+            )
+            if stop:
+                break
+            continue
+
+        parsed = parser.parse_ipv4_packet(l3_bytes, has_ethernet=False)
         if parsed is None:
             packets_skipped += 1
             continue
@@ -323,47 +447,27 @@ def extract_pcap_flows(
             continue
 
         packets_ipv4_parsed += 1
-        fwd_key = (src_ip, dst_ip, src_port, dst_port, proto)
-        rev_key = (dst_ip, src_ip, dst_port, src_port, proto)
+        if src_mac is not None:
+            context_tracker.record_packet_l2(src_ip, src_mac, ts)
 
-        if fwd_key not in active_flows and rev_key not in active_flows:
-            closed_at = closed_flows.get(fwd_key) or closed_flows.get(rev_key)
-            if closed_at is not None and (ts - closed_at) <= time_wait_sec:
-                if (tcp_flags & 0x10) and not (tcp_flags & 0x02):
-                    teardown_absorbed += 1
-                    continue
-
-        if fwd_key in active_flows:
-            flow = active_flows[fwd_key]
-            flow.update(length, is_fwd=True, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts, header_len=header_len)
-            flow_key = fwd_key
-        elif rev_key in active_flows:
-            flow = active_flows[rev_key]
-            flow.update(length, is_fwd=False, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts, header_len=header_len)
-            flow_key = rev_key
-        else:
-            if len(active_flows) >= max_active_flows:
-                evict_n = max(1, max_active_flows // 20)
-                for old_key in list(active_flows.keys())[:evict_n]:
-                    old_rec = active_flows.pop(old_key, None)
-                    if old_rec is not None:
-                        _flush_record(old_rec)
-                        if max_flows is not None and len(flushed_dicts) >= max_flows:
-                            break
-                if max_flows is not None and len(flushed_dicts) >= max_flows:
-                    break
-            flow = FlowRecord(fwd_key, is_forward=True, timestamp=ts)
-            flow.update(length, is_fwd=True, tcp_flags=tcp_flags, win_size=win_size, timestamp=ts, header_len=header_len)
-            active_flows[fwd_key] = flow
-            flow_key = fwd_key
-
-        if flow.rst_seen or (flow.fin_fwd and flow.fin_bwd) or (flow.bwd_packets == 0 and flow.fin_fwd):
-            popped = active_flows.pop(flow_key, None)
-            if popped is not None:
-                _flush_record(popped)
-                _record_closed(fwd_key, rev_key, ts)
-                if max_flows is not None and len(flushed_dicts) >= max_flows:
-                    break
+        stop = _ingest_packet(
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+            src_port=src_port,
+            dst_port=dst_port,
+            proto=proto,
+            length=length,
+            tcp_flags=tcp_flags,
+            win_size=win_size,
+            ts=ts,
+            header_len=header_len,
+            l4_payload_len=getattr(parsed, "l4_payload_len", None),
+            ot_func_code=getattr(parsed, "ot_func_code", None),
+            ot_is_read=getattr(parsed, "ot_is_read", False),
+            ot_is_write=getattr(parsed, "ot_is_write", False),
+        )
+        if stop:
+            break
 
         if last_sweep_ts is None:
             last_sweep_ts = ts
@@ -381,7 +485,11 @@ def extract_pcap_flows(
                 if max_flows is not None and len(flushed_dicts) >= max_flows:
                     break
 
-    X = extract_features_matrix(flushed_dicts) if flushed_dicts else np.zeros((0, len(FEATURE_NAMES)), dtype=np.float32)
+    X = (
+        extract_features_matrix(flushed_dicts, feature_names=target_features)
+        if flushed_dicts
+        else np.zeros((0, len(target_features)), dtype=np.float32)
+    )
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
     ts_arr = np.asarray(flushed_ts_ns, dtype=np.int64)
     stats = PcapExtractionStats(
@@ -423,17 +531,20 @@ def export_pcap_to_npz(
     active_timeout_sec: float = 120.0,
     max_flows: int | None = None,
     filter_lan_noise: bool = False,
+    schema_version: str = "v1",
 ) -> PcapExtractionStats:
     """Extract a PCAP into canonical `.npz` arrays (and optional fingerprint JSONL sidecar)."""
+    target_features = FEATURE_NAMES_V4 if schema_version == "v4" else FEATURE_NAMES
     X, ts_ns, _dicts, stats = extract_pcap_flows(
         pcap_path,
         idle_timeout_sec=idle_timeout_sec,
         active_timeout_sec=active_timeout_sec,
         max_flows=max_flows,
         filter_lan_noise=filter_lan_noise,
+        schema_version=schema_version,
     )
     y = np.full(len(X), str(label), dtype="U32")
-    exact_h, near_h = canonical_feature_hashes(X) if len(X) else (
+    exact_h, near_h = canonical_feature_hashes(X, feature_names=target_features) if len(X) else (
         np.empty(0, dtype=np.uint64),
         np.empty(0, dtype=np.uint64),
     )

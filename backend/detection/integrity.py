@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .features import FEATURE_NAMES
+from .features import FEATURE_NAMES, FEATURE_NAMES_V4, FEATURE_SCHEMA_V1, FEATURE_SCHEMA_V4
 
 
 DATASET_MANIFEST_VERSION = "cyberguard-datasets-v1"
@@ -60,9 +60,15 @@ def canonical_json_sha256(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def feature_schema_hash() -> str:
-    encoded = json.dumps(FEATURE_NAMES, separators=(",", ":")).encode("utf-8")
+def feature_schema_hash(feature_names: list[str] | tuple[str, ...] = FEATURE_NAMES) -> str:
+    encoded = json.dumps(list(feature_names), separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def expected_schema_hash_for_version(schema_version: str | None) -> str:
+    if schema_version == FEATURE_SCHEMA_V4:
+        return feature_schema_hash(FEATURE_NAMES_V4)
+    return feature_schema_hash(FEATURE_NAMES)
 
 
 def _string_set(value: Any, field: str, *, allow_empty: bool = True) -> set[str]:
@@ -408,7 +414,10 @@ def validate_artifact_bundle(directory: str | Path) -> dict[str, Any]:
     manifest = _load_json_object(manifest_path)
     if manifest.get("schema_version") != ARTIFACT_MANIFEST_VERSION:
         raise IntegrityError("unsupported artifact manifest schema")
-    if manifest.get("feature_schema_hash") != feature_schema_hash():
+    schema_version = manifest.get("feature_schema_version", FEATURE_SCHEMA_V1)
+    if schema_version not in (FEATURE_SCHEMA_V1, FEATURE_SCHEMA_V4):
+        raise IntegrityError("unsupported artifact feature schema version")
+    if manifest.get("feature_schema_hash") != expected_schema_hash_for_version(schema_version):
         raise IntegrityError("artifact feature schema does not match running code")
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):
@@ -456,6 +465,7 @@ def write_artifact_manifest(
     routing_schema_version: str = LEGACY_ROUTING_SCHEMA_VERSION,
     routing_calibration: dict[str, Any] | None = None,
     evaluation_only: bool | None = None,
+    feature_schema_version: str = FEATURE_SCHEMA_V1,
 ) -> Path:
     """Write reproducibility metadata after all candidate files are saved."""
     root = Path(directory)
@@ -463,10 +473,11 @@ def write_artifact_manifest(
         name: {"sha256": sha256_file(root / name), "bytes": (root / name).stat().st_size}
         for name in ARTIFACT_FILENAMES
     }
+    schema_hash = expected_schema_hash_for_version(feature_schema_version)
     payload = {
         "schema_version": ARTIFACT_MANIFEST_VERSION,
-        "feature_schema_version": "cyberguard-flow-features-v1",
-        "feature_schema_hash": feature_schema_hash(),
+        "feature_schema_version": feature_schema_version,
+        "feature_schema_hash": schema_hash,
         "code_revision": code_revision,
         "production_approved": bool(production_approved),
         "evaluation_only": (

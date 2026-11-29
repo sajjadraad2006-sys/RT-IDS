@@ -9,23 +9,23 @@ CyberGuard (RT-IDS) is an offline-first, hybrid intrusion detection and guarded 
 ## Architecture Overview
 
 1. **Detection Pipeline v2 ([`backend/detection/`](backend/detection/))**
-   - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Validates 32 canonical flow features (`FlowSchemaValidator`, fail-closed on unsupported or malformed rows) with microsecond durations (`FEATURE_ALIASES` supports CICIDS2017, CSE-CIC-IDS2018, CICDDoS2019, and CICIoMT2024 spellings). `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on 9 heavy-tailed volumetric flow features (`VOLUMETRIC_INDICES`), followed by `RobustScaler` standardization and `[-50, 50]` clipping.
-   - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost model (CUDA GPU when available, CPU fallback) evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
+   - **Stage 1 — Schema & Normalization ([`features.py`](backend/detection/features.py), [`normalizer.py`](backend/detection/normalizer.py)):** Supports both the 32-feature legacy/multi-year schema (`FEATURE_NAMES`, `cyberguard-flow-features-v1`) and the Track 3 **46-feature PCAP-native CPS/OT schema** (`FEATURE_NAMES_V4`, `cyberguard-cps-features-v4`, adding 8 cross-flow/temporal/structural features + 6 L2/OT-ICS/physical-state features). `Normalizer` applies signed `log1p` compression (`log_transform_skewed=True`) on heavy-tailed volumetric & window-rate features, followed by `RobustScaler` standardization and `[-50, 50]` clipping.
+   - **Stage 2 — Known-Attack Classifier ([`classifier.py`](backend/detection/classifier.py)):** Multi-class XGBoost (CUDA GPU when available) + optional **LightGBM ensemble** with disjoint validation **early stopping** and post-hoc **temperature scaling**, evaluated on **every** accepted flow row (Pipeline v2 classifier-first invariant).
    - **Stage 3 — Statistical Evidence ([`statistical.py`](backend/detection/statistical.py)):** Benign-fitted Z-score deviation evidence (`threshold` calibrated on held-out benign `p99`). Discrete protocol flags with zero training variance clamp safely to `<= 2.0` rather than poisoning scores; Z-score evidence never short-circuits known-attack classification.
-   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Supports both legacy MLP (`64 -> 32 -> 16`) and the upgraded **`HybridResAE`** (`N -> 128 -> 64 -> 24` denoising residual network with `LayerNorm` + `SiLU`, per-feature standardized reconstruction error, and latent-space Mahalanobis distance), trained exclusively on normalized benign flows with threshold calibrated via held-out validation empirical quantile (99.0th percentile).
+   - **Stage 4 — Autoencoder Unknown-Anomaly Detector ([`autoencoder.py`](backend/detection/autoencoder.py)):** Supports legacy MLP (`64 -> 32 -> 16`) and **`HybridResAE v2`** (`N -> 128 -> 64 -> 12` denoising residual network with `LayerNorm` + `SiLU`, per-feature standardized reconstruction error, **Multi-Centroid Mahalanobis** via `MiniBatchKMeans` `k=24`, and zero-backprop **site-local recalibration** `recalibrate_site_local`), trained exclusively on normalized benign flows with empirical 99.0th percentile calibration.
    - **Deterministic Routing ([`router.py`](backend/detection/router.py)):** Routes each flow explicitly to `known_attack`, `unknown_anomaly_review`, `human_review`, or `benign` without silently dropping low-confidence rows.
 
 2. **Ingestion & Evidence Sources**
    - **Flow Record Uploads (`POST /api/detect/upload`):** Supports `.csv`, `.tsv`, `.json`, `.ndjson`, and `.jsonl` (enforcing duplicate JSON key checks and row/byte bounds).
    - **Suricata EVE Bridge (`POST /api/events/suricata/*`):** Bounded EVE ingestion (`cyberguard-security-event-v1`) with strict ATT&CK rule metadata provenance (`docs/SURICATA_EVIDENCE_BRIDGE.md`).
    - **Live Sniffer Worker ([`live_sniffer.py`](backend/detection/live_sniffer.py), [`live_worker.py`](backend/detection/live_worker.py)):** Optional live capture worker under `/api/detect/live/*` supporting IPv4 (TCP/UDP/ICMP) flow aggregation; refuses autonomous containment unless the active bundle is `production_approved=true` and Dual/Two-Person approval holds.
-   - **Independent PCAP Flow Extractor & Evaluator ([`pcap_extractor.py`](backend/detection/pcap_extractor.py), [`eval_pcap.py`](scripts/eval_pcap.py)):** Streaming `.pcap` / `.pcapng` / `.pcap.gz` -> 32 canonical flow features (`FlowRecord` parity with `live_sniffer.py`) plus `cyberguard-feature-fingerprints-jsonl-v1` sidecar export for untouched PCAP validation under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md).
+   - **Independent PCAP Flow Extractor & Evaluator ([`pcap_extractor.py`](backend/detection/pcap_extractor.py), [`benchmark_labels.py`](backend/detection/benchmark_labels.py), [`eval_pcap.py`](scripts/eval_pcap.py)):** Streaming `.pcap` / `.pcapng` / `.pcap.gz` -> 32-feature (`v1`) or 46-feature (`v4`) canonical flow vectors with $O(1)$ `FlowContextTracker` parity with [`live_sniffer.py`](backend/detection/live_sniffer.py), ARP L2 MAC-IP tracking, Modbus/DNP3/S7comm/MQTT payload header parsing, and per-flow ground-truth label adapters (`ait_russellmitchell`, `ctu13_binetflow`) under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md).
    - **Future Adapter:** Zeek `conn.log` JSON schema specification ([`docs/LIVE_INGESTION_DESIGN.md`](docs/LIVE_INGESTION_DESIGN.md)) — design only, not yet implemented.
 
 3. **Security Knowledge, Safety Gate & Advisory Response**
    - **Local Knowledge Graph ([`backend/mitre/`](backend/mitre/), [`backend/intelligence/`](backend/intelligence/)):** Synchronized Enterprise ATT&CK v19.1 (`enterprise-attack-v19.1.json`, 697 active techniques), D3FEND v1.5.0 (272 defensive techniques, 4,154 inferred relationships), plus CISA KEV, FIRST EPSS, and OSV caches.
    - **Advisory Reasoning ([`backend/decision/`](backend/decision/), [`backend/llm/`](backend/llm/)):** Constrained JSON schema over bounded Smart Logs (`Foundation-Sec-8B` / `RedSage-8B` via local `llama-server` or remote OpenAI-compatible API) with deterministic policy fallback.
-   - **Formally Verified Actuator Gate ([`backend/safety/formal_verifier.py`](backend/safety/formal_verifier.py), [`backend/actuators/router.py`](backend/actuators/router.py)):** Verifies safety invariants ($I_1$ protected hosts/services, $I_2$ D3FEND action conformance, $I_3$ atomic HMAC-SHA256 rollback receipts, $I_4$ proportionality) via an embedded **Z3 SMT solver** (`z3-solver`, with SymPy fallback) + SMT-LIB2 certificates, defaults to `simulation` mode, and blocks live enforcement when the bundle is `evaluation_only` or lacks a distinct Two-Person approver (`CG_LIVE_APPROVER_ID`).
+   - **Formally Verified CPS Actuator Gate ([`backend/safety/formal_verifier.py`](backend/safety/formal_verifier.py), [`backend/safety/physical_twin.py`](backend/safety/physical_twin.py), [`backend/actuators/router.py`](backend/actuators/router.py)):** Verifies safety invariants ($I_1$ protected hosts/services, $I_2$ D3FEND action conformance, $I_3$ atomic HMAC-SHA256 rollback receipts, $I_4$ proportionality, and **$I_5$ Physical Safety Envelope & Interlock Preservation** preventing severing PLC/controller links during active physical transients or emergency interlocks without dual approval + verified safe fallback) via an embedded **Z3 SMT solver** (`z3-solver`, with SymPy fallback) + SMT-LIB2 certificates. Includes `PhysicalTwinMonitor` (dual-view cross-sensor LOO Ridge + temporal dynamics predictor, validated on `HAI-23.05`). Defaults to `simulation` mode and blocks live enforcement when `evaluation_only` or lacking a distinct Two-Person approver (`CG_LIVE_APPROVER_ID`).
 
 ---
 
@@ -36,11 +36,28 @@ CyberGuard separates committed fallback fixtures from full-dataset candidate bun
 | Bundle Path | Scope & Status | Notes |
 |---|---|---|
 | [`data/models/trained/`](data/models/trained/) | 4 classes (`Benign`, `Bot`, `DDoS`, `PortScan`), `production_approved: false` | Committed legacy synthetic-shape fallback bundle used when `data/models/active_bundle.json` is absent (default on fresh clones). |
-| [`data/models/candidates/candidate-unified-2017-2024-v3/`](data/models/candidates/candidate-unified-2017-2024-v3/) | 8 classes (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`) + 4 OOD-only labels, `production_approved: false` (`candidate_status: shadow_only_not_promoted`) | **Latest Pipeline v2 (`v3`) multi-year candidate:** trained jointly across 125 verified captures spanning **2017–2024** (`CICIDS2017`, `CSE-CIC-IDS2018`, `CICDDoS2019`, `IoT-23`, `HIKARI-2021/2022`, `CICIoT2023`, `CICIoMT2024`) on the 32 canonical flow features. Remains `production_approved: false` pending full labeled independent PCAP & `cyberguard-shadow-report-v3` promotion. |
+| [`data/models/candidates/candidate-unified-cps-v4/`](data/models/candidates/candidate-unified-cps-v4/) | 6 PCAP-native classes (`Benign`, `Bot`, `DDoS`, `DoS`, `Infiltration`, `PortScan`) + 2 L2/DNS OOD labels, `production_approved: false` (`shadow_only_not_promoted`) | **Latest Track 3 CPS (`v4`, 46 features):** trained exclusively on raw PCAPs (`CICIoT2023`, `IoT-23`, `CTU-13` scenarios `1, 4`) with zero legacy-CSV zero-fill leakage; XGBoost CUDA + LightGBM ensemble + `HybridResAE v2` (`128->64->12`, `k=24`). |
+| [`data/models/candidates/candidate-unified-2017-2024-v3/`](data/models/candidates/candidate-unified-2017-2024-v3/) | 8 classes (`Benign`, `Bot`, `BruteForce`, `DDoS`, `DoS`, `Infiltration`, `PortScan`, `WebAttack`) + 4 OOD-only labels, `production_approved: false` (`candidate_status: shadow_only_not_promoted`) | **Multi-year `v3` candidate (32 features):** trained jointly across 125 verified captures spanning **2017–2024** (`CICIDS2017`, `CSE-CIC-IDS2018`, `CICDDoS2019`, `IoT-23`, `HIKARI-2021/2022`, `CICIoT2023`, `CICIoMT2024`) with upgraded `HybridResAE v2`. |
 | [`data/models/candidates/candidate-unified-2017-2022-v2/`](data/models/candidates/candidate-unified-2017-2022-v2/) | 8 classes, `production_approved: false` (`shadow_only_not_promoted`) | Prior 2017–2022 19-capture benchmark retained locally for comparison (`Macro F1 = 0.7819`, `PortScan F1 = 0.3778`). |
 | [`data/models/candidate_cicids2017/`](data/models/candidate_cicids2017/) | 8 classes, `production_approved: false` (`evaluation_only: true`) | Legacy single-year CICIDS2017 baseline bundle retained for historical comparison (`Macro F1 = 0.6891`, `Bot = 0.0000`). |
 
 Promotion to `production_approved: true` requires passing independent intake, untouched labeled PCAP evaluation, and `cyberguard-shadow-report-v3` validation under [`docs/INDEPENDENT_EVALUATION.md`](docs/INDEPENDENT_EVALUATION.md) plus explicit human approval via `backend/detection/promote.py`.
+
+---
+
+## Measured Track 3 CPS Benchmark (`candidate-unified-cps-v4`, 46 PCAP-Native Features)
+
+Trained via `python scripts/prepare_v4_pcap_caches.py` + `python scripts/train_unified_v4.py` across **39 raw PCAP captures** (`CICIoT2023`, `IoT-23`, `CTU-13` scenarios `1, 4`) using **46 PCAP-native features** (`cyberguard-cps-features-v4`, zero legacy-CSV zero-fill mixing):
+
+- **Deduplicated Held-Out Test (`N = 249,379` across 6 classes) & Unseen OOD (`N = 154,591`: `DNS_Spoofing`, `MITM-ArpSpoofing`):**
+  - **XGBoost CUDA + LightGBM Ensemble (`lgb_weight=0.35`, `temp=1.212`):** Accuracy **`0.9491`**, Weighted F1 **`0.9487`**, **Macro F1 `0.9310`** (`Infiltration = 0.9972`, `PortScan = 0.9854`, `Benign = 0.9579`, `DoS = 0.8995`, `DDoS = 0.8951`, `Bot = 0.8505`).
+  - **Full Pipeline v2 (Binary Attack vs Benign):** Precision **`0.9841`**, Recall **`0.9585`**, **F1 = `0.9711`** (up from `0.9423` in `v3`).
+  - **Stage 4 `HybridResAE v2` (`46 -> 128 -> 64 -> 12`, `k=24` Multi-Centroid Mahalanobis):** Attack OOD detection rate = **`84.41%`** (`0.844071`), benign FPR = **`1.35%`** (`0.013486`), attack-to-benign ratio = **`80.2x`** (`34.9167` vs `0.4354`).
+  - **Unseen L2/DNS Spoofing OOD (`154,591` flows):** `HybridResAE v2` flag rate = **`16.55%`** (6.4x higher than `v3`'s `2.58%`), Pipeline actionable rate = **`40.22%`** (nearly 2x `v3`'s `21.20%`).
+- **Untouched Independent Labeled PCAP Benchmarks (`v4` vs `v3`):**
+  - **`CTU-13` Scenario 12 (`9,196` flows, `.binetflow` ground truth):** `Bot` Precision **`0.9832`** (vs `0.5852`), `Bot` F1 **`0.3423`** (vs `0.0565`), Pipeline Binary F1 **`0.5791`** (vs `0.2700`), Benign FPR **`16.54%`** (vs `28.00%`).
+  - **`AIT-LDSv2` (`686,813` flows across 4 `russellmitchell` PCAPs):** `HybridResAE` Attack Detection **`92.78%`** (vs `60.56%`), Pipeline Binary F1 **`0.9042`** (vs `0.8950`). With site-local AE calibration (`ait_webserver_day1.pcap` -> `day2.pcap`, zero backprop): `webserver_day2` AE false-alarm rate drops from `26.68%` (`52.93%` on `v3`) to **`1.58%`**.
+- **Physical Twin & Z3 $I_5$ (`HAI-23.05` ICS Plant Telemetry):** `PhysicalTwinMonitor` (`hai-train1.csv` -> `hai-test1.csv`, `54,000` steps) achieves **`ROC-AUC = 0.8202`** (`2.67x` mean residual separation) and gates link-severing actions via Z3 Invariant $I_5$.
 
 ---
 
@@ -138,29 +155,28 @@ To point a local checkout at the unified 2017–2024 candidate bundle instead of
 }
 ```
 
-### Independent PCAP Evaluation & Retraining
+### Independent PCAP Evaluation, Site-Local Calibration & Training
 
 ```bash
-# Evaluate a candidate bundle directly on untouched PCAP/PCAPNG captures (extracts the 32 canonical features)
-python scripts/eval_pcap.py --bundle data/models/candidates/candidate-unified-2017-2024-v3 --pcap path/to/capture.pcap --label PortScan
+# Evaluate a candidate bundle directly on untouched PCAP/PCAPNG captures (32 or 46 features auto-detected)
+python scripts/eval_pcap.py --bundle data/models/candidates/candidate-unified-cps-v4 --pcap path/to/capture.pcap --label PortScan
+
+# Evaluate with per-flow ground-truth adapters (AIT-LDSv2 or CTU-13 .binetflow)
+python scripts/eval_pcap.py --bundle data/models/candidates/candidate-unified-cps-v4 --pcap data/datasets/independent_pcap_eval --label-adapter ait_russellmitchell --filter-lan-noise
+
+# Zero-backprop site-local Stage 4 Autoencoder recalibration from local benign PCAP traffic
+python scripts/recalibrate_autoencoder.py --bundle data/models/candidates/candidate-unified-cps-v4 --pcap path/to/local_benign.pcap --output-bundle data/models/candidates/candidate-v4-sitelocal --train-fraction 0.5 --filter-lan-noise
+
+# Track 3 (v4, 46-feature PCAP-native) cache preparation & training
+python scripts/prepare_v4_pcap_caches.py
+python scripts/train_unified_v4.py
 
 # Extract 32-feature caches for external 2019-2024 datasets (CICIoMT2024, CICIoT2023 PCAPs, CICDDoS2019, IoT-23)
 python scripts/prepare_external_caches.py
 
-# Unified 2017-2024 Pipeline v2 (v3) candidate training
+# Unified 2017-2024 Pipeline v2 (v3) candidate training & Stage 4 HybridResAE v2 upgrade
 python scripts/train_unified_v3.py
-
-# Upgrade only Stage 4 Autoencoder to HybridResAE on an existing v3 bundle
-python scripts/upgrade_ae_v3.py
-
-# Prior 2017-2022 Pipeline v2 candidate training
-python scripts/train_unified_ids.py
-
-# Legacy CICIDS2017-only retraining
-python scripts/train_cicids2017.py
-
-# Recalibrate Autoencoder threshold only (requires compatible existing Normalizer)
-python scripts/recalibrate_autoencoder.py
+python scripts/upgrade_ae_v3.py --bottleneck 12 --clusters 24 --epochs 40
 ```
 
 ---

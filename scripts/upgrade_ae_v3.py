@@ -8,6 +8,7 @@ and updates metrics.json + artifact_manifest.json atomically.
 """
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 import gc
 import hashlib
@@ -52,6 +53,12 @@ log = logging.getLogger("cyberguard.upgrade_ae_v3")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Upgrade Stage 4 HybridResAE on candidate-unified-2017-2024-v3.")
+    parser.add_argument("--bottleneck", type=int, default=12, help="Latent bottleneck dimension (default: 12).")
+    parser.add_argument("--clusters", type=int, default=24, help="Multi-centroid Mahalanobis clusters (default: 24).")
+    parser.add_argument("--epochs", type=int, default=40, help="Training epochs (default: 40).")
+    args = parser.parse_args()
+
     t0 = time.perf_counter()
     np.random.seed(SEED)
     torch.manual_seed(SEED)
@@ -120,16 +127,27 @@ def main() -> None:
     del partitions["training"], partitions["calibration"]
     gc.collect()
 
-    log.info("Training HybridResAE (128->64->24) on %d stratified Benign rows...", len(X_ae_train))
+    X_ae_cal_shuf = X_ae_cal[rng.permutation(len(X_ae_cal))]
+    ae_cal_mid = max(1, len(X_ae_cal_shuf) // 2)
+    X_ae_cal_stats = X_ae_cal_shuf[:ae_cal_mid]
+    X_ae_cal_thresh = X_ae_cal_shuf[ae_cal_mid:] if ae_cal_mid < len(X_ae_cal_shuf) else X_ae_cal_shuf
+
+    log.info(
+        "Training HybridResAE (128->64->%d, k=%d centroids) on %d stratified Benign rows...",
+        args.bottleneck,
+        args.clusters,
+        len(X_ae_train),
+    )
     ae = AutoencoderDetector(
         32,
         k=3.0,
         quantile=99.0,
-        hidden_dims=(128, 64, 24),
+        hidden_dims=(128, 64, args.bottleneck),
         dropout=0.05,
         architecture="hybrid_res_ae",
-    ).fit(X_ae_train, X_ae_cal, epochs=40, batch=1024, lr=1.5e-3)
-    cal_errs = ae.errors(X_ae_cal)
+        n_latent_clusters=args.clusters,
+    ).fit(X_ae_train, X_ae_cal_stats, epochs=args.epochs, batch=1024, lr=1.5e-3)
+    cal_errs = ae.errors(X_ae_cal_thresh)
     ae.threshold = float(np.quantile(cal_errs, 0.99, method="higher"))
     log.info("HybridResAE p99 threshold=%.4f (cal mean=%.4f)", ae.threshold, float(cal_errs.mean()))
 
@@ -195,6 +213,7 @@ def main() -> None:
     results["autoencoder"] = {
         "architecture": "hybrid_res_ae",
         "hidden_dims": list(ae.hidden_dims),
+        "n_latent_clusters": int(ae.n_latent_clusters),
         "train_benign_samples": int(len(X_ae_train)),
         "threshold": round(float(ae.threshold), 4),
         "quantile": 99.0,
@@ -243,6 +262,7 @@ def main() -> None:
             "quantile": ae.quantile,
             "architecture": "hybrid_res_ae",
             "hidden_dims": list(ae.hidden_dims),
+            "n_latent_clusters": int(ae.n_latent_clusters),
             "threshold": float(ae.threshold),
             "threshold_status": "calibrated_disjoint_validation_p99",
         },

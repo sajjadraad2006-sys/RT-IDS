@@ -12,7 +12,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from .features import FEATURE_NAMES
+from .features import FEATURE_NAMES, FEATURE_NAMES_V4
 
 
 FEATURE_HASH_SCHEMA_VERSION = "cyberguard-feature-row-hash-v2"
@@ -20,7 +20,10 @@ EXACT_HASH_ALGORITHM = "pandas-uint64-feature-only-fixed-key-v2"
 NEAR_HASH_ALGORITHM = "pandas-uint64-log1p-round3-feature-only-fixed-key-v2"
 
 
-def canonical_feature_hashes(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def canonical_feature_hashes(
+    X: np.ndarray,
+    feature_names: list[str] | tuple[str, ...] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     """Return exact and coarse hashes for a finite canonical feature matrix.
 
     The hashes intentionally exclude labels, capture identifiers, timestamps,
@@ -29,19 +32,23 @@ def canonical_feature_hashes(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     same observation.
     """
     matrix = np.asarray(X)
-    if matrix.ndim != 2 or matrix.shape[1] != len(FEATURE_NAMES):
+    if feature_names is None:
+        cols = list(FEATURE_NAMES_V4) if (matrix.ndim == 2 and matrix.shape[1] == len(FEATURE_NAMES_V4)) else list(FEATURE_NAMES)
+    else:
+        cols = list(feature_names)
+    if matrix.ndim != 2 or matrix.shape[1] != len(cols):
         raise ValueError(
-            f"expected an N x {len(FEATURE_NAMES)} canonical feature matrix"
+            f"expected an N x {len(cols)} canonical feature matrix"
         )
     if not np.isfinite(matrix).all():
         raise ValueError("feature hashes require a finite matrix")
 
-    exact_frame = pd.DataFrame(matrix, columns=FEATURE_NAMES)
+    exact_frame = pd.DataFrame(matrix, columns=cols)
     exact = pd.util.hash_pandas_object(
         exact_frame, index=False, hash_key="cyberguard-audit"
     ).to_numpy(dtype=np.uint64)
     near_frame = pd.DataFrame(
-        np.round(np.log1p(np.maximum(matrix, 0.0)), 3), columns=FEATURE_NAMES
+        np.round(np.log1p(np.maximum(matrix, 0.0)), 3), columns=cols
     )
     near = pd.util.hash_pandas_object(
         near_frame, index=False, hash_key="cyberguard-near1"

@@ -189,3 +189,64 @@ def test_quantile_fraction_vs_100_percent():
     val_errs_one = ae_one.errors(X_val)
     assert abs(ae_one.threshold - float(np.percentile(val_errs_one, 1.0))) < 1e-5
 
+
+def test_hybrid_res_ae_multi_centroid_and_site_local_recalibration(tmp_path):
+    """Verify multi-centroid Mahalanobis scoring, tighter bottleneck, legacy fallback, and site-local recalibration."""
+    import torch
+
+    torch.manual_seed(23)
+    rng = np.random.default_rng(23)
+    # Two distinct benign clusters (e.g. enterprise HTTP vs IoT telemetry)
+    c1 = rng.normal(-2.5, 0.35, size=(600, N_FEATURES))
+    c2 = rng.normal(2.5, 0.35, size=(600, N_FEATURES))
+    X_benign = np.vstack([c1, c2])
+    X_val = np.vstack([
+        rng.normal(-2.5, 0.35, size=(200, N_FEATURES)),
+        rng.normal(2.5, 0.35, size=(200, N_FEATURES)),
+    ])
+    ae = AutoencoderDetector(
+        n_features=N_FEATURES,
+        quantile=99.0,
+        hidden_dims=(128, 64, 12),
+        dropout=0.05,
+        architecture="hybrid_res_ae",
+        n_latent_clusters=16,
+    ).fit(X_benign, X_val, epochs=8, batch=256)
+
+    assert ae._z_centroids is not None
+    assert ae._z_centroids.shape == (16, 12)
+
+    # Point halfway between the two modes (0, 0, ...) should look anomalous relative to multi-centroid benign modes
+    midpoint_anomalies = rng.normal(0.0, 0.25, size=(64, N_FEATURES))
+    val_errs = ae.score_batch(X_val)
+    mid_errs = ae.score_batch(midpoint_anomalies)
+    assert float(mid_errs.mean()) > float(val_errs.mean()) * 1.5
+
+    ckpt_path = tmp_path / "hybrid_multi.pt"
+    ae.save(ckpt_path)
+    loaded = AutoencoderDetector(n_features=N_FEATURES).load(ckpt_path, N_FEATURES)
+    assert loaded._z_centroids is not None
+    assert loaded._z_centroids.shape == (16, 12)
+    np.testing.assert_allclose(loaded.score_batch(X_val), val_errs, rtol=1e-5, atol=1e-5)
+
+    # Backward compatibility: single-center checkpoint without z_centroids
+    raw_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    raw_ckpt.pop("z_centroids", None)
+    raw_ckpt.pop("n_latent_clusters", None)
+    legacy_path = tmp_path / "hybrid_single_legacy.pt"
+    torch.save(raw_ckpt, legacy_path)
+    loaded_legacy = AutoencoderDetector(n_features=N_FEATURES).load(legacy_path, N_FEATURES)
+    assert loaded_legacy._z_centroids is None
+    assert len(loaded_legacy.score_batch(X_val)) == len(X_val)
+
+    # Site-local recalibration on shifted topology drives false positives back down to ~1%
+    X_site_train = rng.normal(6.0, 0.4, size=(600, N_FEATURES))
+    X_site_eval = rng.normal(6.0, 0.4, size=(400, N_FEATURES))
+    fpr_before = float(np.mean(ae.score_batch(X_site_eval) > ae.threshold))
+    assert fpr_before > 0.50
+
+    ae.recalibrate_site_local(X_site_train, quantile=99.0, n_clusters=8)
+    fpr_after = float(np.mean(ae.score_batch(X_site_eval) > ae.threshold))
+    assert fpr_after < 0.05
+
+

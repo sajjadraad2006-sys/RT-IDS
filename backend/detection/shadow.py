@@ -54,7 +54,7 @@ def _load_bundle(root: Path):
         root / "classifier.pkl"
     )
     clf.confidence_threshold = float(metadata["classifier"]["abstention_threshold"])
-    ae = AutoencoderDetector(len(FEATURE_NAMES)).load(root / "autoencoder.pt")
+    ae = AutoencoderDetector(getattr(norm, "n_features", len(FEATURE_NAMES))).load(root / "autoencoder.pt")
     validate_loaded_routing_calibration(
         metadata,
         classifier_threshold=clf.confidence_threshold,

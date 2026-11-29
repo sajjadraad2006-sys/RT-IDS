@@ -168,6 +168,7 @@ class AutoencoderDetector:
         hidden_dims: tuple[int, int, int] = (64, 32, 16),
         dropout: float = 0.1,
         architecture: str = "mlp",
+        n_latent_clusters: int = 24,
     ) -> None:
         self.n_features = n_features
         self.k = k
@@ -175,6 +176,7 @@ class AutoencoderDetector:
         self.architecture = str(architecture)
         self.hidden_dims = (int(hidden_dims[0]), int(hidden_dims[1]), int(hidden_dims[2]))
         self.dropout = float(dropout)
+        self.n_latent_clusters = max(1, int(n_latent_clusters))
         self.threshold: float | None = None
         self._mean_err: float = 0.0
         self._std_err: float = 0.0
@@ -182,6 +184,7 @@ class AutoencoderDetector:
         # Hybrid calibration statistics (None for legacy "mlp" architecture)
         self._feat_scale: np.ndarray | None = None
         self._z_mean: np.ndarray | None = None
+        self._z_centroids: np.ndarray | None = None
         self._z_inv_cov: np.ndarray | None = None
         self._recon_scale: float = 1.0
         self._mahal_scale: float = 1.0
@@ -272,6 +275,10 @@ class AutoencoderDetector:
         if is_hybrid:
             self._calibrate_hybrid_stats(X_val)
 
+        self._calibrate_threshold(X_val, epochs=epochs)
+        return self
+
+    def _calibrate_threshold(self, X_val: np.ndarray, *, epochs: int | None = None) -> None:
         errs = self.errors(X_val)
         self._mean_err = float(errs.mean())
         self._std_err = float(errs.std())
@@ -292,14 +299,55 @@ class AutoencoderDetector:
         else:
             self.threshold = self._mean_err + self.k * self._std_err
             log.info(
-                "Autoencoder (%s) trained (%d epochs). Threshold=%.4f (mean=%.4f + %.1f*std=%.4f)",
+                "Autoencoder (%s) calibrated%s. Threshold=%.4f (mean=%.4f + %.1f*std=%.4f)",
                 self.architecture,
-                epochs,
+                f" ({epochs} epochs)" if epochs is not None else "",
                 self.threshold,
                 self._mean_err,
                 self.k,
                 self._std_err,
             )
+
+    def recalibrate_site_local(
+        self,
+        X_benign_local: np.ndarray,
+        *,
+        quantile: float | None = None,
+        n_clusters: int | None = None,
+        stat_fraction: float = 0.70,
+        seed: int = 42,
+    ) -> "AutoencoderDetector":
+        """Recalibrate hybrid stats, multi-centroid clusters, and threshold on site-local benign traffic.
+
+        Keeps neural encoder/decoder weights frozen so no backprop is required at deployment time.
+        """
+        if torch is None or self.net is None:
+            raise RuntimeError("PyTorch is required to recalibrate autoencoder")
+        X_arr = np.asarray(X_benign_local, dtype=np.float32)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(1, -1)
+        if len(X_arr) < 10:
+            raise ValueError(f"Need at least 10 site-local benign samples, got {len(X_arr)}")
+        if quantile is not None:
+            self.quantile = quantile
+        if n_clusters is not None:
+            self.n_latent_clusters = max(1, int(n_clusters))
+
+        self.net.eval()
+        if self.architecture == "hybrid_res_ae":
+            if len(X_arr) >= 200 and 0.1 < stat_fraction < 0.95:
+                rng = np.random.default_rng(seed)
+                perm = rng.permutation(len(X_arr))
+                split_idx = int(len(X_arr) * stat_fraction)
+                X_stats = X_arr[perm[:split_idx]]
+                X_thresh = X_arr[perm[split_idx:]]
+            else:
+                X_stats = X_arr
+                X_thresh = X_arr
+            self._calibrate_hybrid_stats(X_stats, n_clusters=self.n_latent_clusters)
+            self._calibrate_threshold(X_thresh)
+        else:
+            self._calibrate_threshold(X_arr)
         return self
 
     @_no_grad
@@ -330,7 +378,12 @@ class AutoencoderDetector:
         zs = (np.concatenate(z_chunks, axis=0) if len(z_chunks) > 1 else z_chunks[0]) if return_latent else None
         return sq, zs
 
-    def _calibrate_hybrid_stats(self, X_val: np.ndarray) -> None:
+    def _calibrate_hybrid_stats(
+        self,
+        X_val: np.ndarray,
+        *,
+        n_clusters: int | None = None,
+    ) -> None:
         sq_val, z_val = self._forward_batched(X_val, return_latent=True)
         # Floor at 0.05 so near-zero discrete variance doesn't blow up minor noise
         self._feat_scale = np.maximum(
@@ -340,18 +393,65 @@ class AutoencoderDetector:
         recon_raw = np.mean(sq_val / self._feat_scale, axis=1)
         self._recon_scale = float(max(np.percentile(recon_raw, 95.0), 1e-3))
 
-        b_dim = z_val.shape[1]
-        self._z_mean = z_val.mean(axis=0).astype(np.float64)
-        if len(z_val) > b_dim + 1:
-            cov = np.cov(z_val.astype(np.float64), rowvar=False)
+        z_f64 = z_val.astype(np.float64)
+        b_dim = z_f64.shape[1]
+        self._z_mean = z_f64.mean(axis=0)
+
+        req_k = self.n_latent_clusters if n_clusters is None else max(1, int(n_clusters))
+        k_eff = min(req_k, max(1, len(z_f64) // max(10, b_dim)))
+        if k_eff >= 2:
+            from sklearn.cluster import MiniBatchKMeans
+
+            kmeans = MiniBatchKMeans(
+                n_clusters=k_eff,
+                random_state=42,
+                n_init=3,
+                batch_size=min(2048, len(z_f64)),
+            )
+            labels = kmeans.fit_predict(z_f64)
+            self._z_centroids = kmeans.cluster_centers_.astype(np.float64)
+            cov_input = z_f64 - self._z_centroids[labels]
+        else:
+            self._z_centroids = self._z_mean.reshape(1, -1)
+            cov_input = z_f64
+
+        if len(cov_input) > b_dim + 1:
+            cov = np.atleast_2d(np.cov(cov_input, rowvar=False))
             cov_reg = cov + 1e-2 * np.eye(b_dim, dtype=np.float64)
             self._z_inv_cov = np.linalg.pinv(cov_reg)
         else:
             self._z_inv_cov = np.eye(b_dim, dtype=np.float64)
 
-        diff = z_val.astype(np.float64) - self._z_mean
-        mahal_raw = np.sqrt(np.maximum(np.sum((diff @ self._z_inv_cov) * diff, axis=1), 0.0)) / max(b_dim, 1)
+        mahal_raw = self._min_mahalanobis(z_f64)
         self._mahal_scale = float(max(np.percentile(mahal_raw, 95.0), 1e-3))
+
+    def _min_mahalanobis(self, z_arr: np.ndarray, chunk_size: int = 8192) -> np.ndarray:
+        """Compute minimum Mahalanobis distance to nearest benign latent centroid."""
+        z_f64 = np.asarray(z_arr, dtype=np.float64)
+        b_dim = max(z_f64.shape[1], 1)
+        centroids = (
+            self._z_centroids
+            if self._z_centroids is not None and len(self._z_centroids) > 0
+            else self._z_mean.reshape(1, -1)
+        )
+        inv_cov = 0.5 * (self._z_inv_cov + self._z_inv_cov.T)
+        if len(centroids) == 1:
+            diff = z_f64 - centroids[0]
+            d2 = np.maximum(np.sum((diff @ inv_cov) * diff, axis=1), 0.0)
+            return np.sqrt(d2) / b_dim
+
+        eigvals, eigvecs = np.linalg.eigh(inv_cov)
+        proj = eigvecs * np.sqrt(np.maximum(eigvals, 0.0))
+        z_proj = z_f64 @ proj
+        c_proj = centroids @ proj
+
+        out = np.empty(len(z_proj), dtype=np.float64)
+        for start in range(0, len(z_proj), chunk_size):
+            zp_chunk = z_proj[start : start + chunk_size]
+            diff = zp_chunk[:, None, :] - c_proj[None, :, :]
+            d2_min = np.min(np.sum(diff * diff, axis=2), axis=1)
+            out[start : start + chunk_size] = np.sqrt(np.maximum(d2_min, 0.0)) / b_dim
+        return out
 
     @_no_grad
     def errors(self, X: np.ndarray, batch_size: int = 8192) -> np.ndarray:
@@ -368,9 +468,7 @@ class AutoencoderDetector:
         if self.architecture == "hybrid_res_ae" and self._feat_scale is not None and self._z_inv_cov is not None:
             sq, zs = self._forward_batched(X_arr, batch_size=batch_size, return_latent=True)
             recon_norm = np.mean(sq / self._feat_scale, axis=1) / max(self._recon_scale, 1e-6)
-            diff = zs.astype(np.float64) - self._z_mean
-            b_dim = max(zs.shape[1], 1)
-            mahal_raw = np.sqrt(np.maximum(np.sum((diff @ self._z_inv_cov) * diff, axis=1), 0.0)) / b_dim
+            mahal_raw = self._min_mahalanobis(zs, chunk_size=batch_size)
             mahal_norm = mahal_raw / max(self._mahal_scale, 1e-6)
             combined = (self._recon_weight * recon_norm + self._mahal_weight * mahal_norm).astype(np.float32)
             return np.clip(np.nan_to_num(combined, nan=1e30, posinf=1e30, neginf=1e30), 0.0, 1e30)
@@ -427,8 +525,10 @@ class AutoencoderDetector:
         }
         if self.architecture == "hybrid_res_ae":
             payload.update({
+                "n_latent_clusters": self.n_latent_clusters,
                 "feat_scale": self._feat_scale.tolist() if self._feat_scale is not None else None,
                 "z_mean": self._z_mean.tolist() if self._z_mean is not None else None,
+                "z_centroids": self._z_centroids.tolist() if self._z_centroids is not None else None,
                 "z_inv_cov": self._z_inv_cov.tolist() if self._z_inv_cov is not None else None,
                 "recon_scale": self._recon_scale,
                 "mahal_scale": self._mahal_scale,
@@ -469,14 +569,22 @@ class AutoencoderDetector:
         if self.architecture == "hybrid_res_ae":
             fs = ckpt.get("feat_scale")
             zm = ckpt.get("z_mean")
+            zc = ckpt.get("z_centroids")
             zic = ckpt.get("z_inv_cov")
+            self.n_latent_clusters = max(1, int(ckpt.get("n_latent_clusters", self.n_latent_clusters)))
             self._feat_scale = np.asarray(fs, dtype=np.float32) if fs is not None else None
             self._z_mean = np.asarray(zm, dtype=np.float64) if zm is not None else None
+            self._z_centroids = np.asarray(zc, dtype=np.float64) if zc is not None else None
             self._z_inv_cov = np.asarray(zic, dtype=np.float64) if zic is not None else None
             self._recon_scale = float(ckpt.get("recon_scale", 1.0))
             self._mahal_scale = float(ckpt.get("mahal_scale", 1.0))
             self._recon_weight = float(ckpt.get("recon_weight", 0.60))
             self._mahal_weight = float(ckpt.get("mahal_weight", 0.40))
+        else:
+            self._feat_scale = None
+            self._z_mean = None
+            self._z_centroids = None
+            self._z_inv_cov = None
 
         log.info("Autoencoder (%s) loaded from %s (threshold=%.4f)", self.architecture, path, self.threshold)
         return self

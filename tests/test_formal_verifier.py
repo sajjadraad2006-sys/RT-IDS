@@ -181,3 +181,77 @@ def test_z3_enforces_port_bounds_and_unsat_rejection(verifier):
     )
     assert bad.admitted is False
     assert bad.formal_model.get("z3_status") == "unsat"
+
+
+def test_i5_physical_safety_blocks_controller_isolation_during_transient(verifier):
+    """Invariant I_5 must refuse severing an active PLC/controller link during physical transient or interlock."""
+    # High physical residual on Modbus port 502 without Two-Person + safe fallback -> BLOCKED by I5
+    res_blocked = verifier.verify_and_sign(
+        action="drop_port",
+        target="502",
+        severity="critical",
+        confidence=0.99,
+        parameters={
+            "port": 502,
+            "is_ics_ot_port": True,
+            "asset_role": "plc",
+            "physical_residual_score": 4.2,
+            "actuation_safety_conflict": 0.1,
+        },
+    )
+    assert res_blocked.admitted is False
+    assert InvariantType.I5_PHYSICAL_SAFETY in res_blocked.violated_invariants
+    assert res_blocked.formal_model.get("z3_status") == "unsat"
+    assert "(declare-const physical_safety_envelope Bool)" in res_blocked.smt_lib2_certificate
+
+    # Actuation safety conflict on isolated host during emergency interlock without safe fallback -> BLOCKED by I5
+    res_interlock = verifier.verify_and_sign(
+        action="isolate_host",
+        target="plc-boiler-01",
+        severity="critical",
+        confidence=0.99,
+        parameters={
+            "asset_role": "safety_interlock",
+            "emergency_interlock_active": True,
+            "actuation_safety_conflict": 0.9,
+            "two_person_approved": True,
+            "safe_fallback_verified": False,
+        },
+    )
+    assert res_interlock.admitted is False
+    assert InvariantType.I5_PHYSICAL_SAFETY in res_interlock.violated_invariants
+
+    # Non-severing rate_limit or observe during physical transient -> ADMITTED
+    res_rate_limit = verifier.verify_and_sign(
+        action="rate_limit",
+        target="10.20.30.40",
+        severity="critical",
+        confidence=0.99,
+        parameters={
+            "is_ics_ot_port": True,
+            "physical_residual_score": 4.2,
+            "actuation_safety_conflict": 0.8,
+        },
+    )
+    assert res_rate_limit.admitted is True
+
+    # Link-severing override IS admitted when BOTH dual human approval AND safe fallback setpoint hold
+    res_override = verifier.verify_and_sign(
+        action="drop_port",
+        target="502",
+        severity="critical",
+        confidence=0.99,
+        parameters={
+            "port": 502,
+            "asset_role": "plc",
+            "physical_residual_score": 4.2,
+            "actuation_safety_conflict": 0.85,
+            "initiator_id": "operator_a",
+            "approver_id": "supervisor_b",
+            "safe_fallback_verified": True,
+        },
+    )
+    assert res_override.admitted is True
+    assert res_override.formal_model.get("I5_PhysicalSafetyEnvelope") is True
+    assert res_override.rollback_receipt is not None
+

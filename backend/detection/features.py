@@ -40,6 +40,77 @@ FEATURE_NAMES: list[str] = [
     "down_up_ratio", "flow_bytes_ratio", "active_mean", "idle_mean",
 ]
 
+# ── Track 3 (v4): 14 PCAP-native Temporal, L2 & CPS/OT-ICS features (total 46) ─
+ICS_OT_PORTS: frozenset[int] = frozenset({102, 502, 1883, 4840, 8883, 20000, 44818, 47808})
+
+FEATURE_NAMES_V4_EXTRA: list[str] = [
+    "transport_proto_code",
+    "dst_port_category",
+    "src_unique_dst_ports_win",
+    "src_unique_dst_ips_win",
+    "host_pair_flow_rate_win",
+    "zero_payload_pkt_ratio",
+    "pkt_len_cv",
+    "iat_periodicity_score",
+    "is_ics_ot_port",
+    "l2_mac_ip_changes_win",
+    "ics_write_vs_read_ratio",
+    "ics_func_code_novelty",
+    "physical_residual_score",
+    "actuation_safety_conflict",
+]
+
+FEATURE_NAMES_V4: list[str] = FEATURE_NAMES + FEATURE_NAMES_V4_EXTRA
+FEATURE_SCHEMA_V1 = "cyberguard-flow-features-v1"
+FEATURE_SCHEMA_V4 = "cyberguard-cps-features-v4"
+
+
+def transport_proto_code(proto: int | float | str) -> float:
+    """Map IP/L2 protocol number or name to canonical v4 code (1=TCP,2=UDP,3=ICMP,4=ARP/L2)."""
+    if isinstance(proto, str):
+        p_low = proto.strip().lower()
+        if p_low == "tcp":
+            return 1.0
+        if p_low == "udp":
+            return 2.0
+        if p_low == "icmp":
+            return 3.0
+        if p_low == "arp":
+            return 4.0
+        try:
+            proto = int(float(p_low))
+        except ValueError:
+            return 0.0
+    p_int = int(proto)
+    if p_int == 6:
+        return 1.0
+    if p_int == 17:
+        return 2.0
+    if p_int == 1:
+        return 3.0
+    if p_int == 0:
+        return 4.0
+    return 0.0
+
+
+def dst_port_category(port: int | float) -> float:
+    """Bucket destination port into 0=none, 1=well-known, 2=ICS/OT, 3=registered, 4=ephemeral."""
+    p = int(port)
+    if p <= 0:
+        return 0.0
+    if p in ICS_OT_PORTS:
+        return 2.0
+    if p <= 1023:
+        return 1.0
+    if p <= 49151:
+        return 3.0
+    return 4.0
+
+
+def is_ics_ot_port(src_port: int | float, dst_port: int | float) -> float:
+    """Return 1.0 if either endpoint port belongs to known ICS/OT/IIoT protocols."""
+    return 1.0 if (int(src_port) in ICS_OT_PORTS or int(dst_port) in ICS_OT_PORTS) else 0.0
+
 # ── CICIDS2017 column aliases → canonical names ──────────────────────────────
 FEATURE_ALIASES: dict[str, str] = {
     # Flow stats
@@ -129,7 +200,7 @@ FEATURE_ALIASES: dict[str, str] = {
 _ALIASES = FEATURE_ALIASES
 
 
-def canonical_feature_name(raw_name: Any) -> str | None:
+def canonical_feature_name(raw_name: Any, feature_names: list[str] | tuple[str, ...] = FEATURE_NAMES) -> str | None:
     """Return the canonical model feature represented by a column name.
 
     Recognition is deliberately schema-based: a present zero-valued column is
@@ -140,7 +211,7 @@ def canonical_feature_name(raw_name: Any) -> str | None:
         return None
     stripped = raw_name.strip().lstrip("\ufeff")
     canonical = FEATURE_ALIASES.get(stripped, stripped)
-    return canonical if canonical in FEATURE_NAMES else None
+    return canonical if canonical in feature_names else None
 
 
 def _num(v: Any) -> float:
@@ -158,23 +229,27 @@ def _num(v: Any) -> float:
         return 0.0
 
 
-def extract_features(flow: dict) -> dict[str, float]:
-    """Map one flow record to the fixed 32-feature vector.
+def extract_features(
+    flow: dict,
+    feature_names: list[str] | tuple[str, ...] = FEATURE_NAMES,
+) -> dict[str, float]:
+    """Map one flow record to the canonical feature vector (32 for v1/v3, 46 for v4).
 
     Trusted callers retain a total transform. API uploads are validated
     fail-closed before reaching this function.
 
     Args:
         flow: Raw network flow record (column name → value).
+        feature_names: Target schema list (defaults to 32-feature ``FEATURE_NAMES``).
 
     Returns:
         Dictionary of canonical feature name → numeric value.
     """
-    out: dict[str, float] = {name: 0.0 for name in FEATURE_NAMES}
+    out: dict[str, float] = {name: 0.0 for name in feature_names}
     provided: set[str] = set()
 
     for raw_key, value in flow.items():
-        canon = canonical_feature_name(raw_key)
+        canon = canonical_feature_name(raw_key, feature_names=feature_names)
         if canon in out:
             out[canon] = _num(value)
             provided.add(canon)
@@ -204,37 +279,72 @@ def extract_features(flow: dict) -> dict[str, float]:
     if "flow_bytes_ratio" not in provided and total_bytes > 0:
         out["flow_bytes_ratio"] = out["total_fwd_bytes"] / total_bytes
 
+    if "pkt_len_cv" in out and "pkt_len_cv" not in provided and out["packet_length_mean"] > 0:
+        out["pkt_len_cv"] = out["packet_length_std"] / max(out["packet_length_mean"], 1e-6)
+    if "transport_proto_code" in out and "transport_proto_code" not in provided and "proto" in flow:
+        out["transport_proto_code"] = transport_proto_code(flow["proto"])
+    if "dst_port_category" in out and "dst_port_category" not in provided and ("dst_port" in flow or "Destination Port" in flow):
+        dp = flow.get("dst_port", flow.get("Destination Port", 0))
+        out["dst_port_category"] = dst_port_category(_num(dp))
+    if "is_ics_ot_port" in out and "is_ics_ot_port" not in provided and ("dst_port" in flow or "src_port" in flow or "Destination Port" in flow):
+        sp = _num(flow.get("src_port", 0))
+        dp = _num(flow.get("dst_port", flow.get("Destination Port", 0)))
+        out["is_ics_ot_port"] = is_ics_ot_port(sp, dp)
+
     return out
 
 
-def extract_features_batch(flows: list[dict]) -> list[dict[str, float]]:
+def extract_features_v4(flow: dict) -> dict[str, float]:
+    """Map one flow record to the 46-feature Track 3 CPS/OT vector."""
+    return extract_features(flow, feature_names=FEATURE_NAMES_V4)
+
+
+def extract_features_batch(
+    flows: list[dict],
+    feature_names: list[str] | tuple[str, ...] = FEATURE_NAMES,
+) -> list[dict[str, float]]:
     """Vectorized batch extraction — map multiple flows at once."""
-    return [extract_features(f) for f in flows]
+    return [extract_features(f, feature_names=feature_names) for f in flows]
 
 
-def extract_features_matrix(flows: list[dict]) -> np.ndarray:
-    """Ultra-fast feature matrix extraction — converts list of flow dicts directly to N × 32 NumPy float32 matrix.
-    
+def extract_features_matrix(
+    flows: list[dict],
+    feature_names: list[str] | tuple[str, ...] = FEATURE_NAMES,
+) -> np.ndarray:
+    """Ultra-fast feature matrix extraction — converts list of flow dicts directly to N × F NumPy float32 matrix.
+
     Fast direct dictionary key lookup without Pandas overhead.
     """
+    n_feats = len(feature_names)
     if not flows:
-        return np.zeros((0, len(FEATURE_NAMES)), dtype=np.float32)
+        return np.zeros((0, n_feats), dtype=np.float32)
 
     n = len(flows)
-    n_feats = len(FEATURE_NAMES)
     arr = np.zeros((n, n_feats), dtype=np.float32)
     provided = np.zeros((n, n_feats), dtype=bool)
 
     # Cache feature index mapping for O(1) assignments
-    feat_to_idx = {name: i for i, name in enumerate(FEATURE_NAMES)}
+    feat_to_idx = {name: i for i, name in enumerate(feature_names)}
 
     for row_idx, flow in enumerate(flows):
         for raw_key, val in flow.items():
-            canon = canonical_feature_name(raw_key)
+            canon = canonical_feature_name(raw_key, feature_names=feature_names)
             col_idx = feat_to_idx.get(canon)
             if col_idx is not None:
                 arr[row_idx, col_idx] = _num(val)
                 provided[row_idx, col_idx] = True
+        if "transport_proto_code" in feat_to_idx and not provided[row_idx, feat_to_idx["transport_proto_code"]] and "proto" in flow:
+            arr[row_idx, feat_to_idx["transport_proto_code"]] = transport_proto_code(flow["proto"])
+            provided[row_idx, feat_to_idx["transport_proto_code"]] = True
+        if "dst_port_category" in feat_to_idx and not provided[row_idx, feat_to_idx["dst_port_category"]] and ("dst_port" in flow or "Destination Port" in flow):
+            dp = flow.get("dst_port", flow.get("Destination Port", 0))
+            arr[row_idx, feat_to_idx["dst_port_category"]] = dst_port_category(_num(dp))
+            provided[row_idx, feat_to_idx["dst_port_category"]] = True
+        if "is_ics_ot_port" in feat_to_idx and not provided[row_idx, feat_to_idx["is_ics_ot_port"]] and ("dst_port" in flow or "src_port" in flow or "Destination Port" in flow):
+            sp = _num(flow.get("src_port", 0))
+            dp = _num(flow.get("dst_port", flow.get("Destination Port", 0)))
+            arr[row_idx, feat_to_idx["is_ics_ot_port"]] = is_ics_ot_port(sp, dp)
+            provided[row_idx, feat_to_idx["is_ics_ot_port"]] = True
 
     return _derive_matrix(arr, feat_to_idx, provided)
 
@@ -271,6 +381,12 @@ def _derive_matrix(
     arr[missing, idx["flow_bytes_ratio"]] = (
         arr[missing, idx["total_fwd_bytes"]] / total_bytes[missing]
     )
+    if "pkt_len_cv" in idx:
+        pkt_mean = arr[:, idx["packet_length_mean"]]
+        missing = ~provided[:, idx["pkt_len_cv"]] & (pkt_mean > 0)
+        arr[missing, idx["pkt_len_cv"]] = (
+            arr[missing, idx["packet_length_std"]] / np.maximum(pkt_mean[missing], 1e-6)
+        )
 
     np.nan_to_num(arr, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     return arr

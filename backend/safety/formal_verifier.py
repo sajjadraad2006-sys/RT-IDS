@@ -1,6 +1,6 @@
 """Formal Neuro-Symbolic Safety Gate & Verifier.
 
-Implements mathematically provable First-Order Logic safety invariants (I_1 through I_4)
+Implements mathematically provable First-Order Logic safety invariants (I_1 through I_5)
 to govern autonomous mitigation actions proposed by neural models (LLMs/classifiers).
 
 Formal Invariant Guarantees:
@@ -12,6 +12,10 @@ Formal Invariant Guarantees:
       Cryptographic HMAC receipt guaranteeing O(1) atomic rollback capability.
   I_4 (ProportionalityConstraint): Disruption(a) <= alpha * Severity(alert) * Confidence(alert).
       Prevents high-disruption countermeasures (e.g. host isolation) on ambiguous signals.
+  I_5 (PhysicalSafetyEnvelope): (CPSAsset(target) and SeversLink(a) and PhysicalTransientOrInterlock)
+      => (TwoPersonApproved and SafeFallbackVerified).
+      Prevents severing safety-critical PLC/controller links during active physical transients
+      or emergency interlocks without dual human approval and a verified safe fallback setpoint.
 """
 from __future__ import annotations
 
@@ -41,6 +45,28 @@ class InvariantType(str, enum.Enum):
     I2_ONTOLOGICAL_CONFORMANCE = "I2_ONTOLOGICAL_CONFORMANCE"
     I3_ATOMIC_INVERTIBILITY = "I3_ATOMIC_INVERTIBILITY"
     I4_PROPORTIONALITY = "I4_PROPORTIONALITY_CONSTRAINT"
+    I5_PHYSICAL_SAFETY = "I5_PHYSICAL_SAFETY_ENVELOPE"
+
+
+ICS_OT_PORTS: Set[int] = {102, 502, 1883, 4840, 8883, 20000, 44818, 47808}
+CPS_CONTROLLER_ROLES: Set[str] = {
+    "plc",
+    "rtu",
+    "ied",
+    "scada_controller",
+    "safety_interlock",
+    "actuator",
+    "hmi",
+    "ics_controller",
+}
+PHYSICAL_LINK_SEVERING_ACTIONS: Set[str] = {
+    "block_ip",
+    "drop_port",
+    "isolate_port",
+    "kill_process",
+    "isolate_host",
+    "quarantine_subnet",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +149,7 @@ class FormalSafetyVerifier:
         system_secret_key: Optional[bytes] = None,
         custom_critical_assets: Optional[List[str]] = None,
         proportionality_alpha: float = 1.25,
+        physical_residual_threshold: float = 2.5,
     ):
         if system_secret_key is not None:
             self._secret = system_secret_key
@@ -137,6 +164,7 @@ class FormalSafetyVerifier:
         self._protected_hosts = discover_protected_local_assets()
         self._protected_networks = list(DEFAULT_PROTECTED_NETWORKS)
         self._alpha = proportionality_alpha
+        self._physical_residual_threshold = max(0.1, float(physical_residual_threshold))
 
         import os
         combined_assets = list(custom_critical_assets or [])
@@ -166,8 +194,8 @@ class FormalSafetyVerifier:
     ) -> VerificationResult:
         """Formal neuro-symbolic verification pass.
 
-        Evaluates I_1, I_2, I_3, and I_4 simultaneously.
-        Admitted iff I_1 and I_2 and I_3 and I_4.
+        Evaluates I_1, I_2, I_3, I_4, and I_5 simultaneously.
+        Admitted iff I_1 and I_2 and I_3 and I_4 and I_5.
         """
         proof_trace: List[str] = []
         violations: List[InvariantType] = []
@@ -198,6 +226,13 @@ class FormalSafetyVerifier:
         if not i4_passed:
             violations.append(InvariantType.I4_PROPORTIONALITY)
 
+        # ── Invariant I_5: Physical Safety Envelope & Interlock Preservation ──
+        cps_ctx = self._extract_cps_context(action, target, params)
+        i5_passed, i5_msg = self._verify_invariant_i5(cps_ctx)
+        proof_trace.append(f"Invariant I5 (PhysicalSafetyEnvelope): {'PASSED' if i5_passed else 'FAILED'} - {i5_msg}")
+        if not i5_passed:
+            violations.append(InvariantType.I5_PHYSICAL_SAFETY)
+
         # ── Invariant I_3: Atomic Invertibility Receipt (Rollback Generation) ──
         receipt: Optional[RollbackReceipt] = None
         if not violations:
@@ -221,12 +256,23 @@ class FormalSafetyVerifier:
                 z3_i2 = z3.Bool("I2_OntologicalConformance", ctx=ctx)
                 z3_i3 = z3.Bool("I3_AtomicInvertibility", ctx=ctx)
                 z3_i4 = z3.Bool("I4_ProportionalityBound", ctx=ctx)
+                z3_i5 = z3.Bool("I5_PhysicalSafetyEnvelope", ctx=ctx)
 
                 z3_disruption = z3.Real("disruption_cost", ctx=ctx)
                 z3_alpha = z3.Real("alpha", ctx=ctx)
                 z3_sev = z3.Real("severity_weight", ctx=ctx)
                 z3_conf = z3.Real("confidence", ctx=ctx)
                 z3_bound = z3.Real("proportionality_bound", ctx=ctx)
+
+                z3_cps_asset = z3.Bool("is_cps_asset", ctx=ctx)
+                z3_severs_link = z3.Bool("severs_physical_link", ctx=ctx)
+                z3_interlock = z3.Bool("emergency_interlock_active", ctx=ctx)
+                z3_res = z3.Real("physical_residual_score", ctx=ctx)
+                z3_res_thresh = z3.Real("physical_residual_threshold", ctx=ctx)
+                z3_conflict = z3.Real("actuation_safety_conflict", ctx=ctx)
+                z3_two_person = z3.Bool("two_person_approved", ctx=ctx)
+                z3_fallback = z3.Bool("safe_fallback_verified", ctx=ctx)
+                z3_transient = z3.Bool("physical_transient_or_interlock", ctx=ctx)
 
                 solver.add(z3_disruption == z3.RealVal(f"{disruption:.6f}", ctx=ctx))
                 solver.add(z3_alpha == z3.RealVal(f"{self._alpha:.6f}", ctx=ctx))
@@ -238,6 +284,30 @@ class FormalSafetyVerifier:
                 solver.add(z3_i2 == z3.BoolVal(i2_passed, ctx=ctx))
                 solver.add(z3_i3 == z3.BoolVal(receipt is not None, ctx=ctx))
 
+                solver.add(z3_cps_asset == z3.BoolVal(cps_ctx["is_cps_asset"], ctx=ctx))
+                solver.add(z3_severs_link == z3.BoolVal(cps_ctx["severs_link"], ctx=ctx))
+                solver.add(z3_interlock == z3.BoolVal(cps_ctx["emergency_interlock_active"], ctx=ctx))
+                solver.add(z3_res == z3.RealVal(f"{cps_ctx['physical_residual_score']:.6f}", ctx=ctx))
+                solver.add(z3_res_thresh == z3.RealVal(f"{self._physical_residual_threshold:.6f}", ctx=ctx))
+                solver.add(z3_conflict == z3.RealVal(f"{cps_ctx['actuation_safety_conflict']:.6f}", ctx=ctx))
+                solver.add(z3_two_person == z3.BoolVal(cps_ctx["two_person_approved"], ctx=ctx))
+                solver.add(z3_fallback == z3.BoolVal(cps_ctx["safe_fallback_verified"], ctx=ctx))
+                solver.add(
+                    z3_transient
+                    == z3.Or(
+                        z3_interlock,
+                        z3_res >= z3_res_thresh,
+                        z3_conflict >= z3.RealVal("0.500000", ctx=ctx),
+                    )
+                )
+                solver.add(
+                    z3_i5
+                    == z3.Implies(
+                        z3.And(z3_cps_asset, z3_severs_link, z3_transient),
+                        z3.And(z3_two_person, z3_fallback),
+                    )
+                )
+
                 if action.strip().lower() in {"drop_port", "isolate_port"} and i2_passed:
                     raw_port = params.get("port", target)
                     try:
@@ -247,7 +317,7 @@ class FormalSafetyVerifier:
                     except (TypeError, ValueError):
                         pass
 
-                solver.add(z3.And(z3_i1, z3_i2, z3_i3, z3_i4, z3_disruption <= z3_bound))
+                solver.add(z3.And(z3_i1, z3_i2, z3_i3, z3_i4, z3_i5, z3_disruption <= z3_bound))
                 z3_status = solver.check()
                 smt2_out = solver.to_smt2()
                 admitted_out = (z3_status == z3.sat) and (len(violations) == 0)
@@ -259,6 +329,7 @@ class FormalSafetyVerifier:
                         "I2_OntologicalConformance": bool(z3.is_true(z3_model.eval(z3_i2, model_completion=True))),
                         "I3_AtomicInvertibility": bool(z3.is_true(z3_model.eval(z3_i3, model_completion=True))),
                         "I4_ProportionalityBound": bool(z3.is_true(z3_model.eval(z3_i4, model_completion=True))),
+                        "I5_PhysicalSafetyEnvelope": bool(z3.is_true(z3_model.eval(z3_i5, model_completion=True))),
                         "solver_backend": "z3",
                         "z3_version": z3.get_version_string(),
                         "z3_status": "sat",
@@ -269,6 +340,7 @@ class FormalSafetyVerifier:
                         "I2_OntologicalConformance": i2_passed,
                         "I3_AtomicInvertibility": receipt is not None,
                         "I4_ProportionalityBound": i4_passed,
+                        "I5_PhysicalSafetyEnvelope": i5_passed,
                         "solver_backend": "z3",
                         "z3_version": z3.get_version_string(),
                         "z3_status": str(z3_status),
@@ -289,12 +361,14 @@ class FormalSafetyVerifier:
                 sym_i2 = Symbol("I2_OntologicalConformance")
                 sym_i3 = Symbol("I3_AtomicInvertibility")
                 sym_i4 = Symbol("I4_ProportionalityBound")
+                sym_i5 = Symbol("I5_PhysicalSafetyEnvelope")
 
                 theorem = And(
                     sym_i1 if i1_passed else ~sym_i1,
                     sym_i2 if i2_passed else ~sym_i2,
                     sym_i3 if (receipt is not None) else ~sym_i3,
                     sym_i4 if i4_passed else ~sym_i4,
+                    sym_i5 if i5_passed else ~sym_i5,
                 )
                 model = satisfiable(theorem)
                 formal_model_dict = {str(k): bool(v) for k, v in model.items()} if isinstance(model, dict) else {}
@@ -313,6 +387,9 @@ class FormalSafetyVerifier:
             bound=bound,
             admitted=is_admitted,
             z3_smt2=z3_smt2_raw,
+            i5_passed=i5_passed,
+            physical_residual_score=cps_ctx["physical_residual_score"],
+            actuation_safety_conflict=cps_ctx["actuation_safety_conflict"],
         )
 
         # Create cryptographic audit digest over the entire verification execution
@@ -343,12 +420,16 @@ class FormalSafetyVerifier:
         bound: float,
         admitted: bool,
         z3_smt2: str = "",
+        i5_passed: bool = True,
+        physical_residual_score: float = 0.0,
+        actuation_safety_conflict: float = 0.0,
     ) -> str:
         """Generate a standardized SMT-LIB2 machine-checkable proof certificate."""
         status_str = "sat" if admitted else "unsat"
         i1_str = "true" if i1_passed else "false"
         i2_str = "true" if i2_passed else "false"
         i3_str = "true" if i3_passed else "false"
+        i5_str = "true" if i5_passed else "false"
         header = (
             "; SMT-LIB2 v2.6 Machine-Checkable Formal Safety Certificate\n"
             "; Generated by CyberGuard First-Order Logic SMT Gate\n"
@@ -358,19 +439,117 @@ class FormalSafetyVerifier:
             "(declare-const critical_asset_preservation Bool)\n"
             "(declare-const ontological_conformance Bool)\n"
             "(declare-const atomic_invertibility Bool)\n"
+            "(declare-const physical_safety_envelope Bool)\n"
             "(declare-const disruption_cost Real)\n"
             "(declare-const proportionality_bound Real)\n"
+            "(declare-const physical_residual_score Real)\n"
+            "(declare-const actuation_safety_conflict Real)\n"
             f"(assert (= critical_asset_preservation {i1_str}))\n"
             f"(assert (= ontological_conformance {i2_str}))\n"
             f"(assert (= atomic_invertibility {i3_str}))\n"
+            f"(assert (= physical_safety_envelope {i5_str}))\n"
             f"(assert (= disruption_cost {disruption:.4f}))\n"
             f"(assert (= proportionality_bound {bound:.4f}))\n"
+            f"(assert (= physical_residual_score {physical_residual_score:.4f}))\n"
+            f"(assert (= actuation_safety_conflict {actuation_safety_conflict:.4f}))\n"
             "(assert (<= disruption_cost proportionality_bound))\n"
             "(check-sat)\n"
         )
         if z3_smt2:
             header += "\n; --- Z3 Solver Verification Proof ---\n" + z3_smt2
         return header
+
+    def _extract_cps_context(
+        self, action: str, target: str, params: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Normalize optional CPS / OT physical-state telemetry from action parameters."""
+        cps = params.get("cps_state") if isinstance(params.get("cps_state"), dict) else {}
+
+        def _get(key: str, default: Any = None) -> Any:
+            return params[key] if key in params else cps.get(key, default)
+
+        def _safe_float(val: Any, default: float = 0.0) -> float:
+            try:
+                f = float(val)
+                return f if f == f and abs(f) != float("inf") else default
+            except (TypeError, ValueError):
+                return default
+
+        raw_port = _get("port", target if action.strip().lower() in {"drop_port", "isolate_port"} else None)
+        port_num = None
+        try:
+            if raw_port is not None and str(raw_port).strip():
+                port_num = int(str(raw_port).strip())
+        except ValueError:
+            port_num = None
+
+        asset_role = str(_get("asset_role", "") or "").strip().lower()
+        is_ics_port = bool(_get("is_ics_ot_port", False)) or (port_num in ICS_OT_PORTS)
+        residual = max(0.0, _safe_float(_get("physical_residual_score", 0.0), 0.0))
+        conflict = max(0.0, min(1.0, _safe_float(_get("actuation_safety_conflict", 0.0), 0.0)))
+        interlock = bool(_get("emergency_interlock_active", False))
+
+        initiator = str(params.get("initiator_id") or "").strip()
+        approver = str(params.get("approver_id") or "").strip()
+        dual_ids = bool(initiator and approver and initiator.lower() != approver.lower())
+        two_person_approved = bool(_get("two_person_approved", False)) or dual_ids
+        safe_fallback_verified = bool(_get("safe_fallback_verified", _get("safe_fallback_holds", False)))
+
+        is_cps_asset = (
+            is_ics_port
+            or (asset_role in CPS_CONTROLLER_ROLES)
+            or bool(_get("is_cps_asset", False))
+            or residual > 0.0
+            or conflict > 0.0
+            or interlock
+        )
+        severs_link = action.strip().lower() in PHYSICAL_LINK_SEVERING_ACTIONS
+        return {
+            "is_cps_asset": bool(is_cps_asset),
+            "severs_link": bool(severs_link),
+            "emergency_interlock_active": interlock,
+            "physical_residual_score": residual,
+            "actuation_safety_conflict": conflict,
+            "two_person_approved": two_person_approved,
+            "safe_fallback_verified": safe_fallback_verified,
+            "asset_role": asset_role,
+            "port": port_num,
+        }
+
+    def _verify_invariant_i5(self, cps_ctx: Dict[str, Any]) -> Tuple[bool, str]:
+        """Verify Invariant I_5 (Physical Safety Envelope & Interlock Preservation)."""
+        if not cps_ctx["is_cps_asset"] or not cps_ctx["severs_link"]:
+            return True, "Non-CPS asset or link-preserving action (I5 satisfied)"
+
+        transient = (
+            cps_ctx["emergency_interlock_active"]
+            or cps_ctx["physical_residual_score"] >= self._physical_residual_threshold
+            or cps_ctx["actuation_safety_conflict"] >= 0.5
+        )
+        if not transient:
+            return (
+                True,
+                f"CPS asset within safe physical envelope (residual={cps_ctx['physical_residual_score']:.2f}, "
+                f"conflict={cps_ctx['actuation_safety_conflict']:.2f})",
+            )
+
+        if cps_ctx["two_person_approved"] and cps_ctx["safe_fallback_verified"]:
+            return (
+                True,
+                "Active physical transient/interlock override authorized via Two-Person approval + verified safe fallback",
+            )
+
+        missing = []
+        if not cps_ctx["two_person_approved"]:
+            missing.append("two_person_approved")
+        if not cps_ctx["safe_fallback_verified"]:
+            missing.append("safe_fallback_verified")
+        return (
+            False,
+            f"Refusing to sever active CPS/OT controller link during physical transient/interlock "
+            f"(residual={cps_ctx['physical_residual_score']:.2f}, conflict={cps_ctx['actuation_safety_conflict']:.2f}, "
+            f"interlock={cps_ctx['emergency_interlock_active']}); missing: {', '.join(missing)}",
+        )
 
     def _verify_invariant_i1(self, target: str, action: str) -> Tuple[bool, str]:
         """Check against critical infrastructure assets K_crit."""
