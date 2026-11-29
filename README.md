@@ -87,22 +87,23 @@ Trained via `python scripts/prepare_external_caches.py` + `python scripts/train_
 - **Combined Vectorized ML Inference:** `0.004099 ms/flow` (`243,961.9 flows/sec` batch computation in `metrics.json`; HTTP `/upload` latency includes CSV/JSON parsing and database persistence overhead).
 - **Routing Breakdown (`N = 1,511,678`):** `benign`: `1,139,303` · `known_attack`: `340,810` · `unknown_anomaly_review`: `21,737` · `human_review`: `9,828`.
 
-### 2. Per-Class XGBoost Classifier Breakdown (`v3` vs `v2` vs Historical `candidate_cicids2017`)
+### 2. Per-Class Classifier Breakdown (`v4` vs `v3` vs `v2` vs Historical `candidate_cicids2017`)
 
-| Class | Precision (`v3`) | Recall (`v3`) | F1 (`v3`, `N=1.51M`) | PR-AUC (`v3`) | Support (`v3`) | `v2` F1 (`N=1.16M`) | `cicids2017` F1 (`N=406K`) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `Benign` | `0.9787` | `0.9941` | **0.9863** | `0.9974` | `1,143,155` | `0.9891` | `0.9931` |
-| `Bot` | `0.9849` | `0.9615` | **0.9731** | `0.9910` | `31,192` | `0.9927` | `0.0000` |
-| `BruteForce` | `0.9888` | `0.9035` | **0.9442** | `0.9960` | `2,155` | `0.9610` | `0.9948` |
-| `DDoS` | `0.9693` | `0.9088` | **0.9381** | `0.9845` | `196,266` | `0.9555` | `0.9988` |
-| `WebAttack` | `0.8834` | `0.8890` | **0.8862** | `0.9465` | `946` | `0.8180` | `0.4429` |
-| `DoS` | `0.8931` | `0.8637` | **0.8781** | `0.9457` | `116,249` | `0.9194` | `0.9149` |
-| `PortScan` | `0.8945` | `0.8315` | **0.8618** | `0.9218` | `13,017` | `0.3778` | `0.3108` |
-| `Infiltration` | `0.3360` | `0.3365` | **0.3362** | `0.3487` | `8,698` | `0.2421` | `0.8571` (`n=7`) |
+| Class | `v4` Prec | `v4` Rec | `v4` F1 (`N=249K`) | `v4` PR-AUC | `v4` Support | `v3` F1 (`N=1.51M`) | `v2` F1 (`N=1.16M`) | `cicids2017` F1 (`N=406K`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Benign` | `0.9251` | `0.9931` | `0.9579` | `0.9825` | `90,762` | **0.9863** | `0.9891` | `0.9931` |
+| `Bot` | `0.8629` | `0.8385` | `0.8505` | `0.9217` | `7,406` | **0.9731** | `0.9927` | `0.0000` |
+| `BruteForce` | — | — | — | — | `—` | **0.9442** | `0.9610` | `0.9948` |
+| `DDoS` | `0.8998` | `0.8905` | `0.8951` | `0.9614` | `40,316` | **0.9381** | `0.9555` | `0.9988` |
+| `WebAttack` | — | — | — | — | `—` | **0.8862** | `0.8180` | `0.4429` |
+| `DoS` | `0.9833` | `0.8289` | **0.8995** | `0.9602` | `23,800` | `0.8781` | `0.9194` | `0.9149` |
+| `PortScan` | `0.9990` | `0.9722` | **0.9854** | `0.9985` | `85,653` | `0.8618` | `0.3778` | `0.3108` |
+| `Infiltration` | `0.9979` | `0.9965` | **0.9972** | `0.9996` | `1,442` | `0.3362` | `0.2421` | `0.8571` (`n=7`) |
+| **Macro / Pipeline** | `0.9447` | `0.9199` | **Macro `0.9310`** / **Pipe `0.9711`** | — | `249,379` | `0.8505` / `0.9423` | `0.7819` / `0.8333` | `0.6891` / — |
 
 > **Honest Assessment & Remaining Limitations:**
-> - **`PortScan`** improved from `0.3778` to **`0.8618`** (`13,017` test flows) and **`WebAttack`** improved to **`0.8862`**; `DoS -> PortScan` cross-confusion dropped from `2.65%` (`1,019/38,421`) in `v2` to `0.85%` (`994/116,249`) in `v3`.
-> - **`Infiltration` (`F1 = 0.3362`):** Although improved from `0.2421`, encrypted C2/exfiltration still overlaps heavily with normal HTTPS/DNS flow statistics (`5,771` Benign -> Infiltration; `5,748` Infiltration -> Benign). Suricata EVE rule correlation ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) remains essential alongside flow features.
+> - **`v4` (46 PCAP-native features) vs `v3` (32 CSV+PCAP features):** Removing legacy-CSV zero-fill mixing and adding cross-flow/temporal/L2 features boosted **`Infiltration`** from `0.3362` (`v3`) to **`0.9972`** (`v4`), **`PortScan`** from `0.8618` to **`0.9854`**, **`DoS`** from `0.8781` to **`0.8995`**, **Macro F1** from `0.8505` to **`0.9310`**, and **Pipeline Binary F1** from `0.9423` to **`0.9711`** (`HybridResAE v2` attack OOD detection `84.41%`, `80.2x` ratio vs `54.92%`, `12.64x` in `v3`). `v3` remains complementary for `BruteForce` (`0.9442`) and `WebAttack` (`0.8862`), which were absent from the 39 raw PCAP Track 3 corpus.
+> - **`v3` `Infiltration` (`F1 = 0.3362`):** In the 32-feature CSV+PCAP `v3` corpus, encrypted C2/exfiltration overlaps with normal HTTPS/DNS flow statistics (`5,771` Benign -> Infiltration; `5,748` Infiltration -> Benign). Suricata EVE rule correlation ([`docs/SURICATA_EVIDENCE_BRIDGE.md`](docs/SURICATA_EVIDENCE_BRIDGE.md)) remains essential alongside flow features.
 > - **Unseen OOD & Untouched Enterprise PCAP Evaluation (`AIT-LDSv2`):**
 >   - On `122,770` unseen `CICIoT2023`/`CICIoMT2024` spoofing/malformed flows (`DNS_Spoofing`, `MITM-ArpSpoofing`, `ARP_Spoofing`, `MQTT-Malformed_Data` — L2/application attacks mixed with IoT background traffic), Pipeline v2 flagged `21.20%` (`26,033`) as actionable (`16,899` known_attack, `6,288` human_review, `2,846` unknown_anomaly_review; Autoencoder flag rate `2.58%`).
 >   - Running `scripts/eval_pcap.py` directly on 4 **100% untouched** `AIT-LDSv2` (`russellmitchell.zip`) PCAPs (`625,552` flows across `4.24M` packets at `12,630.2 flows/sec` end-to-end) routed `98,958` `benign`, `185,511` `known_attack`, `337,890` `unknown_anomaly_review`, and `3,193` `human_review`. Notably, `HybridResAE` surfaced **`151,877`** flows on `ait_dnsteal_exfil.pcap` (`60.2%`) and **`151,726`** flows on `ait_wpdiscuz_webattack.pcap` (`60.7%`) as `unknown_anomaly_review` (whereas the plain MLP flagged `<0.1%`), while also flagging `~52%` on the unseen `ait_webserver` enterprise topology — confirming both higher zero-day sensitivity and the necessity of site-local calibration & `shadow.py` validation before setting `production_approved: true`.
