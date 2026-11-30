@@ -8,7 +8,7 @@ import math
 import re
 from typing import Any
 
-from ..detection.features import FEATURE_NAMES
+from ..detection.features import FEATURE_NAMES, FEATURE_NAMES_V4
 from ..mitre.mapper import MAPPING_VERSION
 from ..operational import current_artifact_context
 from ..actuators.router import default_router
@@ -122,10 +122,11 @@ def build_smart_log(record) -> SmartLog:
         techniques = []
 
     feature_evidence = []
+    allowed_features = frozenset(FEATURE_NAMES_V4)
     raw_feature_evidence = evidence.get("feature_evidence")
     if isinstance(raw_feature_evidence, list):
         for item in raw_feature_evidence[:10]:
-            if not isinstance(item, dict) or item.get("name") not in FEATURE_NAMES:
+            if not isinstance(item, dict) or item.get("name") not in allowed_features:
                 continue
             feature_evidence.append({
                 "name": item["name"],
@@ -141,7 +142,7 @@ def build_smart_log(record) -> SmartLog:
         if not isinstance(item, (list, tuple)) or len(item) != 2:
             continue
         name, value = item
-        if name in FEATURE_NAMES:
+        if name in allowed_features:
             top_features.append((name, _finite(value)))
             if not any(entry["name"] == name for entry in feature_evidence):
                 feature_evidence.append({
@@ -416,6 +417,66 @@ def decision_messages(
     ]
 
 
+def _parse_bool_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def extract_cps_verifier_parameters(smart_log: SmartLog) -> dict[str, Any]:
+    """Derive bounded Invariant I_5 (CPS/OT safety) parameters from SmartLog evidence."""
+    params: dict[str, Any] = {}
+    feat_obs: dict[str, float] = {}
+    for item in getattr(smart_log.detection, "feature_evidence", []) or []:
+        name = getattr(item, "name", None)
+        obs = getattr(item, "observed_value", None)
+        if isinstance(name, str) and obs is not None and math.isfinite(float(obs)):
+            feat_obs[name] = float(obs)
+
+    if "physical_residual_score" in feat_obs:
+        params["physical_residual_score"] = max(0.0, feat_obs["physical_residual_score"])
+    if "actuation_safety_conflict" in feat_obs:
+        params["actuation_safety_conflict"] = max(0.0, min(1.0, feat_obs["actuation_safety_conflict"]))
+    if "is_ics_ot_port" in feat_obs and feat_obs["is_ics_ot_port"] >= 0.5:
+        params["is_ics_ot_port"] = True
+
+    src = smart_log.source if isinstance(smart_log.source, dict) else {}
+    for num_key in ("physical_residual_score", "actuation_safety_conflict"):
+        if num_key not in params and num_key in src:
+            parsed = _optional_finite(src.get(num_key))
+            if parsed is not None:
+                params[num_key] = max(0.0, parsed if num_key == "physical_residual_score" else min(1.0, parsed))
+    for port_key in ("port", "dst_port"):
+        raw_port = src.get(port_key)
+        if raw_port is not None and str(raw_port).strip():
+            try:
+                p_int = int(str(raw_port).strip())
+                if 1 <= p_int <= 65535:
+                    params["port"] = p_int
+                    break
+            except ValueError:
+                pass
+    if isinstance(src.get("asset_role"), str) and src["asset_role"].strip():
+        params["asset_role"] = src["asset_role"].strip()[:64]
+    for bool_key in (
+        "is_ics_ot_port",
+        "is_cps_asset",
+        "emergency_interlock_active",
+        "two_person_approved",
+        "safe_fallback_verified",
+    ):
+        if bool_key in src and bool_key not in params:
+            params[bool_key] = _parse_bool_flag(src.get(bool_key))
+    for auth_key in ("initiator_id", "approver_id"):
+        if isinstance(src.get(auth_key), str) and src[auth_key].strip():
+            params[auth_key] = src[auth_key].strip()[:128]
+    return params
+
+
 def parse_and_guard_ai_decision(
     raw: str,
     smart_log: SmartLog,
@@ -566,12 +627,14 @@ def parse_and_guard_ai_decision(
             limitations.append("Autonomous defense rejected: no target IP or identifier found in source telemetry.")
             executed_action = "none"
         else:
-            # ── Doctoral Neuro-Symbolic Safety Gate Pass (Invariants I_1 to I_4) ──
+            # ── Doctoral Neuro-Symbolic Safety Gate Pass (Invariants I_1 to I_5) ──
+            cps_params = extract_cps_verifier_parameters(smart_log)
             verification = default_safety_verifier.verify_and_sign(
                 action=act_name,
                 target=clean_target,
                 severity=smart_log.detection.severity,
                 confidence=payload.confidence,
+                parameters=cps_params,
             )
 
             if not verification.admitted:
@@ -580,7 +643,7 @@ def parse_and_guard_ai_decision(
                 limitations.append(f"Autonomous defense rejected by formal safety guardrail: Invariant violation ({v_names}).")
                 executed_action = "none"
             else:
-                act_params = {}
+                act_params = dict(cps_params)
                 if hasattr(smart_log, "source") and smart_log.source:
                     act_params.update(smart_log.source)
 

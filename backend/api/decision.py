@@ -17,6 +17,7 @@ from ..db.models import (
 from ..decision.engine import (
     build_smart_log,
     decision_messages,
+    extract_cps_verifier_parameters,
     parse_and_guard_ai_decision,
     policy_decision,
 )
@@ -557,7 +558,10 @@ def actuate_alert(
     if user.role not in (Role.ADMIN, Role.ANALYST):
         raise HTTPException(403, "Actuation requires ADMIN or ANALYST privileges")
     actor_id = user.username
-    params = dict(options.params or {})
+    cps_defaults = extract_cps_verifier_parameters(smart)
+    cps_defaults.pop("initiator_id", None)
+    cps_defaults.pop("approver_id", None)
+    params = {**cps_defaults, **dict(options.params or {})}
     # Strictly strip any client-injected authorization identities from raw params
     params.pop("initiator_id", None)
     params.pop("approver_id", None)
