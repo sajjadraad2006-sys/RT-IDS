@@ -157,8 +157,12 @@ def run_shadow(
         raise ValueError("shadow audit produced no bounded final_test rows")
     X = np.concatenate(X_parts)
     y = np.concatenate(y_parts)
-    active_result = _route(active, X)
-    candidate_result = _route(candidate, X)
+    active_n = int(getattr(active[1], "n_features", X.shape[1]))
+    candidate_n = int(getattr(candidate[1], "n_features", X.shape[1]))
+    X_active = X[:, :active_n] if active_n < X.shape[1] else X
+    X_cand = X[:, :candidate_n] if candidate_n < X.shape[1] else X
+    active_result = _route(active, X_active)
+    candidate_result = _route(candidate, X_cand)
 
     actual_attack = y != "Benign"
     active_attack = active_result["verdicts"] != "Benign"

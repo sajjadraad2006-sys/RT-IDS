@@ -24,7 +24,9 @@ def refresh(candidate: Path, audit_path: Path) -> dict:
     clf = AttackClassifier(metadata["classifier"]["abstention_threshold"]).load(
         candidate / "classifier.pkl"
     )
-    ae = AutoencoderDetector(len(FEATURE_NAMES)).load(candidate / "autoencoder.pt")
+    ae = AutoencoderDetector(getattr(norm, "n_features", len(FEATURE_NAMES))).load(
+        candidate / "autoencoder.pt"
+    )
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
     capture = next(
         row for row in audit["captures"] if row["intended_partition"] == "final_test"

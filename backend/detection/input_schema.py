@@ -14,7 +14,14 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Iterable, Mapping
 
-from .features import FEATURE_ALIASES, FEATURE_NAMES, canonical_feature_name
+from .features import (
+    FEATURE_ALIASES,
+    FEATURE_NAMES,
+    FEATURE_NAMES_V4,
+    FEATURE_NAMES_V4_EXTRA,
+    FEATURE_SCHEMA_V4,
+    canonical_feature_name,
+)
 
 
 INPUT_SCHEMA_VERSION = "cyberguard-flow-input-v1"
@@ -52,11 +59,17 @@ def _detect_profile(columns: list[str], input_format: str) -> str:
         "Init_Win_bytes_fwd", "Init_Win_bytes_forward",
     )):
         return "cicids2017-cicflowmeter"
-    recognized = [name for name in columns if canonical_feature_name(name)]
-    if recognized and all(name in FEATURE_NAMES for name in recognized):
+    recognized_v1 = [name for name in columns if canonical_feature_name(name)]
+    recognized_v4 = [name for name in columns if canonical_feature_name(name, feature_names=FEATURE_NAMES_V4)]
+    if recognized_v1 and len(recognized_v1) == len(recognized_v4) and all(name in FEATURE_NAMES for name in recognized_v1):
         suffix = "json" if input_format in {"json", "ndjson"} else "tabular"
         return f"cyberguard-canonical-{suffix}-v1"
-    if recognized:
+    if recognized_v4 and all(name in FEATURE_NAMES_V4 for name in recognized_v4) and any(
+        name in FEATURE_NAMES_V4_EXTRA for name in recognized_v4
+    ):
+        suffix = "json" if input_format in {"json", "ndjson"} else "tabular"
+        return f"cyberguard-cps-{suffix}-v4"
+    if recognized_v4:
         return "mixed-cicflowmeter-compatible"
     return "unsupported"
 
@@ -77,6 +90,7 @@ class InputValidationReport:
     duplicate_columns: list[str]
     feature_coverage_percentage: float
     supported: bool
+    feature_schema_version: str = FEATURE_SCHEMA_VERSION
     total_parsed: int = 0
     usable_row_count: int = 0
     rows_rejected: int = 0
@@ -88,7 +102,7 @@ class InputValidationReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": INPUT_SCHEMA_VERSION,
-            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_version": self.feature_schema_version,
             "input_format": self.input_format,
             "detected_input_profile": self.detected_input_profile,
             "recognized_direct_features": self.recognized_direct_features,
@@ -124,13 +138,16 @@ class FlowSchemaValidator:
         direct: set[str] = set()
         aliases: dict[str, str] = {}
         ignored: list[str] = []
+        v4_extra_present: set[str] = set()
         for raw in self.columns:
-            canonical = canonical_feature_name(raw)
+            canonical = canonical_feature_name(raw, feature_names=FEATURE_NAMES_V4)
             if canonical is None:
                 if raw:
                     ignored.append(raw)
                 continue
             sources[canonical].append(raw)
+            if canonical in FEATURE_NAMES_V4_EXTRA:
+                v4_extra_present.add(canonical)
             if raw == canonical:
                 direct.add(canonical)
             else:
@@ -146,9 +163,19 @@ class FlowSchemaValidator:
             feature: raw_names for feature, raw_names in sources.items()
             if len(raw_names) > 1
         }
-        missing = sorted(set(FEATURE_NAMES) - covered)
-        coverage = round(len(covered) / len(FEATURE_NAMES) * 100.0, 2)
+        core_covered = covered & set(FEATURE_NAMES)
+        missing = sorted(set(FEATURE_NAMES) - core_covered)
+        if v4_extra_present:
+            v4_covered = covered & set(FEATURE_NAMES_V4)
+            coverage = round(len(v4_covered) / len(FEATURE_NAMES_V4) * 100.0, 2)
+            detected_schema = FEATURE_SCHEMA_V4
+        else:
+            coverage = round(len(core_covered) / len(FEATURE_NAMES) * 100.0, 2)
+            detected_schema = FEATURE_SCHEMA_VERSION
         profile = _detect_profile(self.columns, input_format)
+        if profile == "unsupported" and v4_extra_present and not missing:
+            suffix = "json" if input_format in {"json", "ndjson"} else "tabular"
+            profile = f"cyberguard-cps-{suffix}-v4"
 
         # Different well-known aliases may coexist (notably the duplicated CIC
         # header-length fields).  They are accepted only when each row agrees.
@@ -170,6 +197,7 @@ class FlowSchemaValidator:
             duplicate_columns=duplicate_columns,
             feature_coverage_percentage=coverage,
             supported=supported,
+            feature_schema_version=detected_schema,
         )
         if missing:
             self.report.rejection_reasons["missing_required_features"] += 1

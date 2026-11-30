@@ -146,3 +146,33 @@ def test_bounded_sanitization_is_reported_not_hidden():
     accepted, report = validate_records([row])
     assert accepted[0]["flow_duration"] == 1e15
     assert report["sanitization_counts"]["clipped_above_max"] == 1
+
+
+def test_v4_46_feature_cps_schema_preserves_extra_features(monkeypatch):
+    import pytest
+    from backend.detection.bundles import resolve_active_bundle_dir
+    from backend.detection.features import FEATURE_NAMES_V4, FEATURE_NAMES_V4_EXTRA, FEATURE_SCHEMA_V4
+    from backend.detection.integrity import IntegrityError
+
+    row = canonical_flow()
+    for name in FEATURE_NAMES_V4_EXTRA:
+        row[name] = 0.0
+    row["is_ics_ot_port"] = 1.0
+    row["physical_residual_score"] = 4.25
+    row["actuation_safety_conflict"] = 0.85
+
+    accepted, report = validate_records([row], input_format="csv")
+    assert report["supported"] is True
+    assert report["feature_schema_version"] == FEATURE_SCHEMA_V4
+    assert report["detected_input_profile"] == "cyberguard-cps-tabular-v4"
+    assert report["feature_coverage_percentage"] == 100.0
+    assert report["ignored_columns"] == []
+    assert report["recognized_direct_features"] == sorted(FEATURE_NAMES_V4)
+    assert accepted[0]["is_ics_ot_port"] == 1.0
+    assert accepted[0]["physical_residual_score"] == 4.25
+    assert accepted[0]["actuation_safety_conflict"] == 0.85
+
+    monkeypatch.setenv("CG_ACTIVE_BUNDLE", "../outside")
+    with pytest.raises(IntegrityError):
+        resolve_active_bundle_dir()
+

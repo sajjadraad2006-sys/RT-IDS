@@ -25,6 +25,11 @@ set "PYTHONPATH=%~dp0;%PYTHONPATH%"
 if "%CG_HOST%"=="" set "CG_HOST=127.0.0.1"
 if "%CG_PORT%"=="" set "CG_PORT=8000"
 set "CG_ENV=development"
+if "%CG_ACTIVE_BUNDLE%"=="" (
+    if exist "%~dp0data\models\candidates\candidate-unified-cps-v4\artifacts.json" (
+        set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-unified-cps-v4"
+    )
+)
 if "%CG_IS_ADMIN%"=="1" (
     set "CG_AUTOSTART_LIVE_WORKER=true"
 ) else (
