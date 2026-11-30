@@ -1,192 +1,234 @@
-/* CyberGuard charts — hand-rolled SVG. No CDN, no dependencies, fully offline.
-   Every chart animates with transform/opacity only (compositor thread). */
+/* Local Chart.js rendering wrappers (offline /assets/vendor/chart.umd.min.js). */
 window.CG = window.CG || {};
 
-(function () {
-  const NS = "http://www.w3.org/2000/svg";
-  const PALETTE = ["#5E9FE8", "#EAC26B", "#72BC8F", "#BF8EDA", "#DE9255", "#DF84A8", "#4FB9C9", "#E97366"];
+(function (root) {
+  "use strict";
 
-  function el(tag, attrs = {}, parent) {
-    const n = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-    if (parent) parent.appendChild(n);
-    return n;
+  const instances = new Map();
+
+  function getChartLib() {
+    return typeof window.Chart === "function" ? window.Chart : null;
   }
 
-  function mount(container, svg, legendItems) {
-    container.innerHTML = "";
-    container.appendChild(svg);
-    svg.style.opacity = "0";
-    svg.style.transform = "translateY(8px)";
-    requestAnimationFrame(() => {
-      svg.style.transition = "opacity .6s cubic-bezier(.16,1,.3,1), transform .6s cubic-bezier(.16,1,.3,1)";
-      svg.style.opacity = "1";
-      svg.style.transform = "none";
+  function renderChart(canvasId, config) {
+    const ChartLib = getChartLib();
+    const canvas = document.getElementById(canvasId);
+    if (!ChartLib || !canvas) return null;
+
+    if (instances.has(canvasId)) {
+      instances.get(canvasId).destroy();
+      instances.delete(canvasId);
+    }
+
+    const chart = new ChartLib(canvas.getContext("2d"), config);
+    instances.set(canvasId, chart);
+    return chart;
+  }
+
+  const baseScaleOpts = {
+    ticks: { color: "#9ba8ba", font: { family: "JetBrains Mono", size: 10.5 } },
+    grid: { color: "rgba(35, 45, 61, 0.7)" },
+    border: { color: "#232d3d" },
+  };
+
+  const palette = ["#38bdf8", "#ef4444", "#f59e0b", "#22c55e", "#a855f7", "#fb923c", "#64748b"];
+
+  function renderDistribution(distRows) {
+    const rows = Array.isArray(distRows) && distRows.length
+      ? distRows.slice(0, 8)
+      : [{ label: "No alerts", value: 0 }];
+    const fullLabels = rows.map((r) => String(r.label || "unknown"));
+    const shortLabels = fullLabels.map((l) => (l.length > 22 ? l.slice(0, 20) + "…" : l));
+    renderChart("chart-distribution", {
+      type: "bar",
+      data: {
+        labels: shortLabels,
+        datasets: [{
+          label: "Count",
+          data: rows.map((r) => Number(r.value || 0)),
+          backgroundColor: rows.map((_, i) => palette[i % palette.length]),
+          borderRadius: 3,
+          barThickness: 18,
+        }],
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              title: (items) => items.length ? fullLabels[items[0].dataIndex] : "",
+            },
+          },
+        },
+        scales: { x: { ...baseScaleOpts, beginAtZero: true }, y: baseScaleOpts },
+      },
     });
-    if (legendItems && legendItems.length) {
-      const lg = document.createElement("div");
-      lg.className = "chart-legend";
-      lg.innerHTML = legendItems.map(([label, color]) =>
-        `<span class="lg"><span class="lg-swatch" style="background:${color}"></span>${label}</span>`).join("");
-      container.appendChild(lg);
-    }
   }
 
-  /* Donut — attack type distribution */
-  function donut(container, data) {
-    const rawTotal = (data || []).reduce((s, d) => s + (d.value || 0), 0);
-    const svg = el("svg", { viewBox: "0 0 220 160", role: "img", "aria-label": "Attack type distribution" });
-    const cx = 72, cy = 80, r = 52, ir = 32;
-
-    if (rawTotal <= 0) {
-      el("circle", { cx, cy, r: (r + ir) / 2, fill: "none", stroke: "rgba(255,255,255,0.08)", "stroke-width": r - ir }, svg);
-      const t1 = el("text", { x: cx, y: cy - 4, "text-anchor": "middle", fill: "#EDF1F6", "font-size": "20", "font-weight": "650", "font-family": "ui-monospace, Menlo, Consolas, monospace" }, svg);
-      t1.textContent = "0";
-      const t2 = el("text", { x: cx, y: cy + 14, "text-anchor": "middle", fill: "rgba(237,241,246,.45)", "font-size": "9" }, svg);
-      t2.textContent = "alerts";
-      mount(container, svg, [["No active threats", "#64748b"]]);
-      return;
+  function renderTimeline(alerts) {
+    const buckets = new Map();
+    const list = (alerts || []).slice(0, 200);
+    for (const a of list) {
+      const ts = Number(a.created_at || 0);
+      if (!ts) continue;
+      const d = new Date(ts * 1000);
+      const key = `${String(d.getHours()).padStart(2, "0")}:${String(Math.floor(d.getMinutes() / 5) * 5).padStart(2, "0")}`;
+      buckets.set(key, (buckets.get(key) || 0) + 1);
     }
+    const entries = Array.from(buckets.entries()).slice(-14);
+    const labels = entries.length ? entries.map((e) => e[0]) : ["00:00"];
+    const counts = entries.length ? entries.map((e) => e[1]) : [0];
+    renderChart("chart-timeline", {
+      type: "line",
+      data: {
+        labels,
+        datasets: [{
+          label: "Alerts",
+          data: counts,
+          borderColor: "#38bdf8",
+          backgroundColor: "rgba(56, 189, 248, 0.14)",
+          fill: true,
+          tension: 0.25,
+          pointRadius: 3,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: baseScaleOpts, y: { ...baseScaleOpts, beginAtZero: true } },
+      },
+    });
+  }
 
-    // Sort descending
-    const sorted = [...data].sort((a, b) => b.value - a.value);
+  function renderAnomalyHistogram(alerts) {
+    const bins = [
+      { label: "0.0–0.5", min: 0, max: 0.5, count: 0 },
+      { label: "0.5–1.0", min: 0.5, max: 1.0, count: 0 },
+      { label: "1.0–2.0", min: 1.0, max: 2.0, count: 0 },
+      { label: "2.0–4.0", min: 2.0, max: 4.0, count: 0 },
+      { label: "4.0+", min: 4.0, max: Infinity, count: 0 },
+    ];
+    for (const a of alerts || []) {
+      const score = Number(a.anomaly_score || 0);
+      const bin = bins.find((b) => score >= b.min && score < b.max) || bins[bins.length - 1];
+      bin.count += 1;
+    }
+    renderChart("chart-anomaly", {
+      type: "bar",
+      data: {
+        labels: bins.map((b) => b.label),
+        datasets: [{
+          label: "Records",
+          data: bins.map((b) => b.count),
+          backgroundColor: ["#22c55e", "#38bdf8", "#f59e0b", "#fb923c", "#ef4444"],
+          borderRadius: 3,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: baseScaleOpts, y: { ...baseScaleOpts, beginAtZero: true } },
+      },
+    });
+  }
 
-    // If more than 5 distinct types, group smaller ones into "Other"
-    let chartData = sorted;
-    if (sorted.length > 5) {
-      const topItems = sorted.slice(0, 4);
-      const otherItems = sorted.slice(4);
-      const otherVal = otherItems.reduce((acc, x) => acc + x.value, 0);
-      if (otherVal > 0) {
-        chartData = [
-          ...topItems,
-          { label: `Other Threats (${otherItems.length} types)`, value: otherVal, color: "#64748b" }
-        ];
+  function renderFeatureImportance(pairs) {
+    const rows = (pairs || []).slice(0, 8);
+    renderChart("chart-importance", {
+      type: "bar",
+      data: {
+        labels: rows.map((p) => p[0]),
+        datasets: [{
+          label: "Weight",
+          data: rows.map((p) => Number(p[1] || 0)),
+          backgroundColor: "#38bdf8",
+          borderRadius: 3,
+          barThickness: 16,
+        }],
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { ...baseScaleOpts, beginAtZero: true }, y: baseScaleOpts },
+      },
+    });
+  }
+
+  function renderDoctoralBenchmark(benchmark) {
+    const paradigms = benchmark?.paradigm_comparisons || benchmark?.results || [];
+    const labels = [];
+    const acc = [];
+    if (Array.isArray(paradigms)) {
+      for (const item of paradigms) {
+        labels.push(item.name || item.paradigm || "Model");
+        acc.push(Number(item.f1_score ?? item.accuracy ?? item.detection_rate ?? 0));
+      }
+    } else if (paradigms && typeof paradigms === "object") {
+      for (const [k, v] of Object.entries(paradigms)) {
+        labels.push(k);
+        acc.push(Number(v.f1_score ?? v.accuracy ?? v.detection_rate ?? 0));
       }
     }
-
-    const total = chartData.reduce((s, d) => s + d.value, 0) || 1;
-    let angle = -Math.PI / 2;
-    const legend = [];
-
-    chartData.forEach((d, i) => {
-      const frac = d.value / total;
-      if (frac <= 0) return;
-      const a0 = angle, a1 = angle + frac * Math.PI * 2;
-      angle = a1;
-      const large = a1 - a0 > Math.PI ? 1 : 0;
-      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
-      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
-      const xi1 = cx + ir * Math.cos(a1), yi1 = cy + ir * Math.sin(a1);
-      const xi0 = cx + ir * Math.cos(a0), yi0 = cy + ir * Math.sin(a0);
-      const color = d.color || PALETTE[i % PALETTE.length];
-      el("path", {
-        d: `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${xi1} ${yi1} A ${ir} ${ir} 0 ${large} 0 ${xi0} ${yi0} Z`,
-        fill: color, opacity: "0.92",
-      }, svg).appendChild(Object.assign(document.createElementNS(NS, "title"), { textContent: `${d.label}: ${d.value}` }));
-      legend.push([`${d.label} (${d.value})`, color]);
+    if (!labels.length) return;
+    renderChart("chart-doctoral", {
+      type: "bar",
+      data: {
+        labels,
+        datasets: [{
+          label: "Score",
+          data: acc,
+          backgroundColor: ["#64748b", "#f59e0b", "#38bdf8", "#22c55e"],
+          borderRadius: 3,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: baseScaleOpts, y: { ...baseScaleOpts, beginAtZero: true } },
+      },
     });
-
-    const t1 = el("text", { x: cx, y: cy - 4, "text-anchor": "middle", fill: "#EDF1F6", "font-size": "20", "font-weight": "650", "font-family": "ui-monospace, Menlo, Consolas, monospace" }, svg);
-    t1.textContent = rawTotal;
-    const t2 = el("text", { x: cx, y: cy + 14, "text-anchor": "middle", fill: "rgba(237,241,246,.45)", "font-size": "9" }, svg);
-    t2.textContent = "alerts";
-    mount(container, svg, legend);
   }
 
-  /* Area — alert timeline (per-minute counts) */
-  /* Area — alert timeline (adaptive session buckets) */
-  function area(container, points) {
-    const W = 400, H = 170, padX = 14, padB = 22, padT = 24;
-    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Alert timeline" });
-    const max = Math.max(...points.map((p) => p.value), 1);
-    const iw = W - padX * 2, ih = H - padT - padB;
-    const px = (i) => padX + (i / Math.max(points.length - 1, 1)) * iw;
-    const py = (v) => padT + ih - (v / max) * ih;
-    for (let g = 0; g <= 3; g++) {
-      const y = padT + (g / 3) * ih;
-      el("line", { x1: padX, y1: y, x2: W - padX, y2: y, class: "axis-line" }, svg);
-    }
-    const linePts = points.map((p, i) => `${px(i)},${py(p.value)}`).join(" ");
-    el("polygon", {
-      points: `${padX},${padT + ih} ${linePts} ${px(points.length - 1)},${padT + ih}`,
-      fill: "url(#cgGrad)", opacity: "0.5",
-    }, svg);
-    const defs = el("defs", {}, svg);
-    const grad = el("linearGradient", { id: "cgGrad", x1: "0", y1: "0", x2: "0", y2: "1" }, defs);
-    el("stop", { offset: "0%", "stop-color": "#E97366", "stop-opacity": "0.45" }, grad);
-    el("stop", { offset: "100%", "stop-color": "#E97366", "stop-opacity": "0" }, grad);
-    el("polyline", { points: linePts, fill: "none", stroke: "#E97366", "stroke-width": "2.5", "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
-    const last = points[points.length - 1];
-    el("circle", { cx: px(points.length - 1), cy: py(last.value), r: "4", fill: "#E97366" }, svg);
-    
-    // Position label with guaranteed clearance from top & right SVG boundaries
-    const labelY = Math.max(16, py(last.value) - 8);
-    const lbl = el("text", {
-      x: W - padX - 4,
-      y: labelY,
-      "text-anchor": "end",
-      class: "bar-value",
-      "font-size": "11",
-      "font-weight": "600",
-      fill: "#E97366"
-    }, svg);
-    lbl.textContent = `${last.value} recent`;
-    mount(container, svg);
-  }
-
-  /* Histogram — autoencoder anomaly scores vs threshold */
-  function histogram(container, values, threshold) {
-    if (!values || !values.length) {
-      container.innerHTML = '<div class="empty-msg">No anomaly scores recorded yet.</div>';
-      return;
-    }
-    const W = 400, H = 170, padX = 8, padB = 20, padT = 12;
-    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": "Anomaly score distribution" });
-    const bins = new Array(18).fill(0);
-    const thr = Number(threshold) > 0 ? Number(threshold) : Math.max(...values, 0.001);
-    const maxV = Math.max(...values, thr * 1.15, 0.001);
-    values.forEach((v) => { bins[Math.min(bins.length - 1, Math.floor((v / maxV) * bins.length))]++; });
-    const maxB = Math.max(...bins, 1);
-    const iw = W - padX * 2, ih = H - padT - padB;
-    const bw = iw / bins.length;
-    bins.forEach((b, i) => {
-      const h = (b / maxB) * ih;
-      const over = ((i + 0.5) / bins.length) * maxV > thr;
-      el("rect", {
-        x: padX + i * bw + 1, y: padT + ih - h, width: Math.max(bw - 2, 1), height: Math.max(h, 1),
-        rx: "2", fill: over ? "#E97366" : "#4FB9C9", opacity: over ? "0.9" : "0.65",
-      }, svg);
+  function renderTelemetryChart(telemetry) {
+    const ramPct = Number(telemetry?.ram?.percent ?? 0);
+    const gpuPct = Number(telemetry?.gpu?.percent ?? 0);
+    const gpuUtil = Number(telemetry?.gpu?.utilization_percent ?? 0);
+    renderChart("chart-telemetry", {
+      type: "bar",
+      data: {
+        labels: ["Host RAM %", "GPU VRAM %", "GPU Compute %"],
+        datasets: [{
+          label: "Utilization %",
+          data: [ramPct, gpuPct, gpuUtil],
+          backgroundColor: ["#38bdf8", "#22c55e", "#f59e0b"],
+          borderRadius: 3,
+          barThickness: 22,
+        }],
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { ...baseScaleOpts, min: 0, max: 100 }, y: baseScaleOpts },
+      },
     });
-    const tx = padX + (thr / maxV) * iw;
-    el("line", { x1: tx, y1: padT, x2: tx, y2: padT + ih, stroke: "#EAC26B", "stroke-width": "1.5", "stroke-dasharray": "4 3" }, svg);
-    const alignRight = tx > W * 0.7;
-    const lbl = el("text", {
-      x: alignRight ? tx - 4 : tx + 4, y: padT + 10,
-      "text-anchor": alignRight ? "end" : "start",
-      class: "bar-label", "font-size": "9",
-    }, svg);
-    lbl.textContent = `threshold = ${thr.toFixed(4).replace(/\.?0+$/, "")}`;
-    mount(container, svg, [["benign error", "#4FB9C9"], ["unknown anomaly", "#E97366"], ["threshold", "#EAC26B"]]);
   }
 
-  /* Horizontal bars — XGBoost feature importance */
-  function hbars(container, rows) {
-    const svg = el("svg", { viewBox: "0 0 400 190", role: "img", "aria-label": "Feature importance" });
-    const max = Math.max(...rows.map((r) => r[1]), 0.001);
-    const rowH = 22, labelW = 150, barMax = 190;
-    rows.slice(0, 8).forEach((r, i) => {
-      const y = 8 + i * rowH;
-      const w = Math.max((r[1] / max) * barMax, 2);
-      const label = el("text", { x: 0, y: y + 12, class: "bar-label", "font-size": "10.5" }, svg);
-      label.textContent = r[0].length > 21 ? r[0].slice(0, 20) + "…" : r[0];
-      el("rect", { x: labelW, y: y + 3, width: barMax, height: "10", rx: "5", fill: "rgba(255,255,255,.05)" }, svg);
-      el("rect", { x: labelW, y: y + 3, width: w, height: "10", rx: "5", fill: "#5E9FE8", opacity: String(0.55 + 0.45 * (1 - i / 8)) }, svg);
-      const val = el("text", { x: labelW + w + 8, y: y + 12, class: "bar-value", "font-size": "10" }, svg);
-      val.textContent = r[1].toFixed(2);
-    });
-    mount(container, svg);
-  }
-
-  CG.charts = { donut, area, histogram, hbars };
-})();
+  root.charts = {
+    renderDistribution,
+    renderTimeline,
+    renderAnomalyHistogram,
+    renderFeatureImportance,
+    renderDoctoralBenchmark,
+    renderTelemetryChart,
+  };
+})(window.CG);

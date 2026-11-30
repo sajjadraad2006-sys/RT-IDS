@@ -1,4 +1,5 @@
-/* Bounded polling controller and Live Operations view. */
+/* Bounded Live Operations polling controller, Live Operations view, Raw Sniffer & CVE/OSV Lookup.
+   Zero innerHTML; Node-compatible CG.LiveOperationsPoller & CG.normalizeOperationsEvidence. */
 window.CG = window.CG || {};
 
 (function (root) {
@@ -34,8 +35,8 @@ window.CG = window.CG || {};
       onState = () => {},
       documentRef = document,
       intervalMs = 4000,
-      setIntervalFn = setInterval,
-      clearIntervalFn = clearInterval,
+      setIntervalFn = (fn, ms) => setInterval(fn, ms),
+      clearIntervalFn = (id) => clearInterval(id),
     }) {
       this.fetchSnapshot = fetchSnapshot;
       this.applySnapshot = applySnapshot;
@@ -118,7 +119,8 @@ window.CG = window.CG || {};
     }
 
     start() {
-      if (!this.timer) this.timer = this.setIntervalFn(() => this.tick(), this.intervalMs);
+      const setTimer = this.setIntervalFn;
+      if (!this.timer) this.timer = setTimer(() => this.tick(), this.intervalMs);
       return this.refresh({ supersede: false });
     }
 
@@ -144,7 +146,8 @@ window.CG = window.CG || {};
     }
 
     suspend() {
-      if (this.timer) this.clearIntervalFn(this.timer);
+      const clearTimer = this.clearIntervalFn;
+      if (this.timer) clearTimer(this.timer);
       this.timer = null;
       if (this.controller) this.controller.abort();
       this.requestSequence += 1;
@@ -157,8 +160,9 @@ window.CG = window.CG || {};
 
   if (typeof document === "undefined") return;
   const view = document.getElementById("view-operations");
-  if (!view) return;
-  const esc = (value) => root.util.esc(value);
+  if (!view || !root.dom) return;
+
+  const { el, clear, tableEmpty, sevBadge } = root.dom;
   const statusEl = document.getElementById("operations-connection-state");
   const lastSuccessEl = document.getElementById("operations-last-success");
   const lastErrorEl = document.getElementById("operations-last-error");
@@ -166,66 +170,215 @@ window.CG = window.CG || {};
   let paused = false;
 
   function paintState(state) {
-    statusEl.textContent = state.status.replaceAll("_", " ");
-    statusEl.dataset.status = state.status;
-    lastSuccessEl.textContent = state.lastSuccess
-      ? new Date(state.lastSuccess * 1000).toLocaleTimeString() : "never";
-    lastErrorEl.textContent = state.lastError || "none";
+    if (statusEl) {
+      statusEl.textContent = state.status.replaceAll("_", " ");
+      statusEl.dataset.status = state.status;
+    }
+    if (lastSuccessEl) {
+      lastSuccessEl.textContent = state.lastSuccess
+        ? new Date(state.lastSuccess * 1000).toLocaleTimeString()
+        : "never";
+    }
+    if (lastErrorEl) {
+      lastErrorEl.textContent = state.lastError || "none";
+    }
   }
 
-  function rows(records, source) {
-    if (!records.length) return `<tr><td colspan="5" class="text-muted">No ${esc(source)} records persisted.</td></tr>`;
-    return records.slice(0, 50).map((item) => `<tr>
-      <td class="mono">${esc(root.util.fmtTime(item.timestamp))}</td>
-      <td>${esc(source)}</td>
-      <td>${esc(item.type || item.source_event_type || item.signature || "evidence")}</td>
-      <td><span class="sev-badge sev-${esc(item.severity || "info")}">${esc(item.severity || "info")}</span></td>
-      <td>${esc(item.triage?.state || item.mapping_semantics || "evidence only")}</td>
-    </tr>`).join("");
+  function renderEvidenceRows(tbodyId, records, sourceLabel) {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    if (!records.length) {
+      tableEmpty(tbody, 5, `No ${sourceLabel} records persisted.`);
+      return;
+    }
+    clear(tbody);
+    records.slice(0, 50).forEach((item) => {
+      tbody.appendChild(el("tr", {}, [
+        el("td", { class: "mono tabular", text: root.util.fmtTime(item.timestamp) }),
+        el("td", { text: sourceLabel }),
+        el("td", { class: "mono", text: item.type || item.source_event_type || item.signature || "evidence" }),
+        el("td", {}, [sevBadge(item.severity || "info")]),
+        el("td", { class: "text-muted", text: item.triage?.state || item.mapping_semantics || "evidence only" }),
+      ]));
+    });
+  }
+
+  function renderIncidents(incidents) {
+    const tbody = document.getElementById("operations-incidents-body");
+    if (!tbody) return;
+    if (!incidents || !incidents.length) {
+      tableEmpty(tbody, 7, "No correlated incidents.");
+      return;
+    }
+    clear(tbody);
+    for (const inc of incidents) {
+      const risk = inc.risk || {};
+      const listItems = Object.entries(risk.components || {}).map(([name, comp]) =>
+        el("li", {}, [
+          el("strong", { text: `${name}: ` }),
+          document.createTextNode(`${Number(comp.contribution || 0).toFixed(1)} · ${comp.evidence || "missing"}`),
+          comp.warning ? el("span", { class: "text-warn", text: ` · ${comp.warning}` }) : null,
+        ])
+      );
+      const details = el("details", {}, [
+        el("summary", { class: "mono tabular", text: `${Number(risk.score || 0).toFixed(1)} · ${risk.formula_version || "unversioned"}` }),
+        el("ul", {}, listItems),
+        el("small", { class: "text-muted", text: (risk.limitations || []).join(" · ") }),
+      ]);
+      const resolveBtn = el("button", {
+        class: "btn btn-sm",
+        type: "button",
+        text: "Resolve",
+        onclick: async () => {
+          try {
+            await root.api.resolveIncident(inc.incident_id, "resolved", "Resolved via Live Operations console");
+            root.toast(`Resolved incident ${inc.incident_id}`);
+            poller.refresh({ supersede: true });
+          } catch (err) {
+            root.toast(`Resolve failed: ${err.message}`);
+          }
+        },
+      });
+      tbody.appendChild(el("tr", {}, [
+        el("td", { class: "mono", text: inc.incident_id }),
+        el("td", {}, [sevBadge(inc.severity)]),
+        el("td", { class: "num", text: String(Number(inc.evidence_count || 0)) }),
+        el("td", { class: "num", text: String(Number(inc.duplicate_count || 0)) }),
+        el("td", {}, [details]),
+        el("td", { class: "mono", text: inc.triage_state || "open" }),
+        el("td", {}, [resolveBtn]),
+      ]));
+    }
+  }
+
+  function renderHealthMatrix(health) {
+    const tbody = document.getElementById("operations-health-body");
+    if (!tbody) return;
+    const entries = Object.entries(health || {});
+    if (!entries.length) {
+      tableEmpty(tbody, 3, "No health status entries returned.");
+      return;
+    }
+    clear(tbody);
+    for (const [name, value] of entries) {
+      const status = value.stale === true
+        ? "stale"
+        : (value.freshness_status || value.status || value.version_status || (value.available ? "available" : "unavailable"));
+      const ref = value.source_date || value.active_version || value.version || value.freshest_event_at || value.indexed_at || "—";
+      tbody.appendChild(el("tr", {}, [
+        el("td", { class: "mono", text: name }),
+        el("td", { class: "mono", text: String(status) }),
+        el("td", { class: "mono text-muted", text: String(ref) }),
+      ]));
+    }
   }
 
   function paint(snapshot) {
+    if (!snapshot) return;
     const grouped = normalizeOperationsEvidence(snapshot);
-    document.getElementById("operations-mode").textContent = snapshot.operational_mode;
-    document.getElementById("operations-limitations").textContent = snapshot.limitations.join(" · ");
-    document.getElementById("operations-uploaded-count").textContent = grouped.uploaded_flow_records.length;
-    document.getElementById("operations-suricata-count").textContent = grouped.suricata_eve.length;
-    document.getElementById("operations-incident-count").textContent = snapshot.incidents.length;
-    document.getElementById("operations-review-count").textContent = snapshot.review_exceptions;
-    document.getElementById("operations-uploaded-body").innerHTML = rows(grouped.uploaded_flow_records, "uploaded flow");
-    document.getElementById("operations-suricata-body").innerHTML = rows(grouped.suricata_eve, "Suricata EVE");
-    document.getElementById("operations-incidents-body").innerHTML = snapshot.incidents.length
-      ? snapshot.incidents.map((incident) => {
-          const risk = incident.risk || {};
-          const components = Object.entries(risk.components || {}).map(([name, item]) =>
-            `<li><strong>${esc(name)}</strong>: ${Number(item.contribution || 0).toFixed(1)} · ${esc(item.evidence || "missing")}${item.warning ? ` · <span class="text-amber">${esc(item.warning)}</span>` : ""}</li>`
-          ).join("");
-          return `<tr><td class="mono">${esc(incident.incident_id)}</td><td>${esc(incident.severity)}</td><td>${Number(incident.evidence_count)}</td><td>${Number(incident.duplicate_count)}</td><td><details><summary>${Number(risk.score || 0).toFixed(1)} · ${esc(risk.formula_version || "unversioned")}</summary><ul class="rule-list">${components}</ul><small>${esc((risk.limitations || []).join(" · "))}</small></details></td><td>${esc(incident.triage_state)}</td></tr>`;
-        }).join("")
-      : `<tr><td colspan="6" class="text-muted">No correlated incidents.</td></tr>`;
-    const health = snapshot.source_health || {};
-    document.getElementById("operations-health-body").innerHTML = Object.entries(health)
-      .map(([name, value]) => {
-        const status = value.stale === true ? "stale" : value.freshness_status
-          || value.status || value.version_status || (value.available ? "available" : "unavailable");
-        const reference = value.source_date || value.active_version || value.version
-          || value.freshest_event_at || value.indexed_at || "—";
-        return `<tr><td>${esc(name)}</td><td>${esc(status)}</td><td>${esc(reference)}</td></tr>`;
-      }).join("");
+    const setTxt = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = String(v); };
+    setTxt("operations-mode", snapshot.operational_mode || "—");
+    if (Array.isArray(snapshot.limitations) && snapshot.limitations.length) {
+      setTxt("operations-limitations", snapshot.limitations.join(" · "));
+    }
+    setTxt("operations-uploaded-count", grouped.uploaded_flow_records.length);
+    setTxt("operations-suricata-count", grouped.suricata_eve.length);
+    setTxt("operations-incident-count", (snapshot.incidents || []).length);
+    setTxt("operations-review-count", snapshot.review_exceptions ?? 0);
+
+    renderEvidenceRows("operations-uploaded-body", grouped.uploaded_flow_records, "uploaded flow");
+    renderEvidenceRows("operations-suricata-body", grouped.suricata_eve, "Suricata EVE");
+    renderIncidents(snapshot.incidents || []);
+    renderHealthMatrix(snapshot.source_health || {});
+  }
+
+  async function refreshSnifferStatus() {
+    if (root.api.mode !== "live") return;
+    try {
+      const st = await root.api.liveSnifferStatus();
+      const setTxt = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = String(v); };
+      const running = Boolean(st.running || st.is_running || st.capturing);
+      const badge = document.getElementById("sniffer-state-badge");
+      if (badge) {
+        badge.textContent = running ? "capturing" : "stopped";
+        badge.className = `tag mono ${running ? "is-ok" : ""}`;
+      }
+      setTxt("sniffer-pkts", st.packets_captured ?? 0);
+      setTxt("sniffer-flows", st.flows_flushed ?? st.worker?.flows_processed ?? 0);
+      setTxt("sniffer-alerts", st.worker?.total_alerts ?? 0);
+      if (st.error || st.note) setTxt("sniffer-note", st.error || st.note);
+    } catch { /* ignore when offline */ }
   }
 
   const poller = new LiveOperationsPoller({
     fetchSnapshot: ({ signal }) => root.api.operationsSnapshot({ signal }),
-    applySnapshot: paint,
+    applySnapshot: (snap) => { paint(snap); refreshSnifferStatus(); },
     onState: paintState,
   });
-  document.getElementById("operations-refresh").addEventListener("click", () => poller.refresh({ supersede: true }));
-  pauseButton.addEventListener("click", () => {
+
+  document.getElementById("operations-refresh")?.addEventListener("click", () => {
+    poller.refresh({ supersede: true });
+    refreshSnifferStatus();
+  });
+  pauseButton?.addEventListener("click", () => {
     paused = !paused;
     poller.setPaused(paused);
     pauseButton.textContent = paused ? "Resume" : "Pause";
     pauseButton.setAttribute("aria-pressed", String(paused));
   });
-  root.onView.operations = () => poller.start();
+
+  document.getElementById("btn-sniffer-start")?.addEventListener("click", async () => {
+    const portVal = document.getElementById("sniffer-port-filter")?.value.trim();
+    try {
+      const res = await root.api.liveSnifferStart(portVal ? Number(portVal) : null);
+      root.toast(res.success ? "Live packet sniffer started" : "Sniffer failed to bind raw socket (needs Admin/root)");
+      await refreshSnifferStatus();
+    } catch (err) {
+      root.toast(`Sniffer start error: ${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-sniffer-stop")?.addEventListener("click", async () => {
+    try {
+      await root.api.liveSnifferStop();
+      root.toast("Live packet sniffer stopped");
+      await refreshSnifferStatus();
+    } catch (err) {
+      root.toast(`Sniffer stop error: ${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-ops-cve-lookup")?.addEventListener("click", async () => {
+    const cve = document.getElementById("ops-cve-input")?.value.trim();
+    const out = document.getElementById("ops-vuln-output");
+    if (!cve || !out) return;
+    out.textContent = `Querying KEV/EPSS for ${cve}…`;
+    try {
+      const res = await root.api.queryVulnerability(cve);
+      out.textContent = JSON.stringify(res, null, 2);
+    } catch (err) {
+      out.textContent = `Lookup error: ${err.message}`;
+    }
+  });
+
+  document.getElementById("btn-ops-osv-lookup")?.addEventListener("click", async () => {
+    const eco = document.getElementById("ops-osv-eco")?.value.trim();
+    const name = document.getElementById("ops-osv-pkg")?.value.trim();
+    const version = document.getElementById("ops-osv-ver")?.value.trim();
+    const out = document.getElementById("ops-vuln-output");
+    if (!name || !out) return;
+    out.textContent = `Querying OSV for ${eco}:${name}@${version}…`;
+    try {
+      const res = await root.api.queryOsv({ ecosystem: eco, name, version });
+      out.textContent = JSON.stringify(res, null, 2);
+    } catch (err) {
+      out.textContent = `OSV error: ${err.message}`;
+    }
+  });
+
+  root.onView.operations = () => {
+    poller.start();
+    refreshSnifferStatus();
+  };
   root.onLeave.operations = () => poller.suspend();
 })(window.CG);

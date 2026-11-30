@@ -51,14 +51,26 @@ def _get_pipeline():
         from ..detection.statistical import StatisticalFilter
         from ..detection.classifier import AttackClassifier
         from ..detection.autoencoder import AutoencoderDetector
-        from ..detection.features import FEATURE_NAMES
+        from ..detection.features import (
+            FEATURE_NAMES,
+            FEATURE_NAMES_V4,
+            FEATURE_SCHEMA_V1,
+            FEATURE_SCHEMA_V4,
+        )
         from ..detection.integrity import (
             validate_artifact_bundle,
             validate_loaded_routing_calibration,
         )
         try:
             metadata = validate_artifact_bundle(model_root)
-            norm = Normalizer().load(model_root / "normalizer.pkl")
+            schema_version = metadata.get("feature_schema_version", FEATURE_SCHEMA_V1)
+            active_feature_names = (
+                FEATURE_NAMES_V4 if schema_version == FEATURE_SCHEMA_V4 else FEATURE_NAMES
+            )
+            expected_features = len(active_feature_names)
+            norm = Normalizer(feature_names=active_feature_names).load(
+                model_root / "normalizer.pkl"
+            )
             stat = StatisticalFilter().load(model_root / "statistical.pkl")
             clf = AttackClassifier(
                 confidence_threshold=metadata["classifier"]["abstention_threshold"]
@@ -68,10 +80,9 @@ def _get_pipeline():
             clf.confidence_threshold = float(
                 metadata["classifier"]["abstention_threshold"]
             )
-            ae = AutoencoderDetector(len(FEATURE_NAMES), device="cpu").load(
-                model_root / "autoencoder.pt", len(FEATURE_NAMES)
+            ae = AutoencoderDetector(expected_features, device="cpu").load(
+                model_root / "autoencoder.pt", expected_features
             )
-            expected_features = len(FEATURE_NAMES)
             if norm.n_features != expected_features:
                 raise IntegrityError("normalizer feature count does not match running schema")
             if stat.mean_ is None or len(stat.mean_) != expected_features:
@@ -196,7 +207,10 @@ async def upload(request: Request, file: UploadFile) -> dict:
                             (_pipeline_metadata or {}).get("classes", []),
                         )
                     ),
-                    "feature_schema_version": FEATURE_SCHEMA_VERSION,
+                    "feature_schema_version": (
+                        (_pipeline_metadata or {}).get("feature_schema_version")
+                        or FEATURE_SCHEMA_VERSION
+                    ),
                 }
                 record_kwargs = {
                     "severity": alert.severity,
@@ -477,7 +491,7 @@ def get_alerts_distribution() -> dict:
 
 
 @router.get("/feature-importance")
-def get_feature_importance(top: int = Query(default=8, ge=1, le=32)) -> dict:
+def get_feature_importance(top: int = Query(default=8, ge=1, le=46)) -> dict:
     """Return top feature importances from the active trained XGBoost classifier."""
     try:
         pipe = _get_pipeline()
@@ -667,6 +681,8 @@ def pipeline_health() -> dict:
         "missing_classes": missing_classes,
         "pipeline_version": metadata.get("pipeline_version"),
         "artifact_pipeline_version": artifact_pipeline_version,
+        "feature_schema_version": metadata.get("feature_schema_version", "cyberguard-flow-features-v1"),
+        "feature_count": len(getattr(_pipeline, "feature_names", [])) if _pipeline is not None else None,
         "routing_version": "cyberguard-routing-v2",
         "calibration_status": calibration_status,
         "anomaly_thresholds_independently_validated": bool(

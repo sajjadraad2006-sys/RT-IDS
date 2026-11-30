@@ -283,9 +283,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; object-src 'none'; base-uri 'self'; "
             "frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; "
-            "font-src 'self' https://fonts.gstatic.com; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com "
-            "https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net; "
-            "connect-src 'self'"
+            "font-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'"
         )
         return response
