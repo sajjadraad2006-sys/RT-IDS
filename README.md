@@ -143,7 +143,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Or on Linux/macOS / Windows:
 - Linux: `bash run.sh`
-- Windows elevated sniffer mode: `run_admin.bat`
+- Windows double-click Admin launcher: `run.bat`
 
 Open `http://127.0.0.1:8000` (API OpenAPI docs at `http://127.0.0.1:8000/docs`).
 

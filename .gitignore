@@ -35,7 +35,6 @@ NEXT_AGENT_PROMPT.md
 
 # Legacy & Non-Admin Run Scripts
 run.ps1
-run.bat
 run_window*.bat
 
 # Reports
