@@ -167,7 +167,7 @@ window.CG = window.CG || {};
   const lastSuccessEl = document.getElementById("operations-last-success");
   const lastErrorEl = document.getElementById("operations-last-error");
   const pauseButton = document.getElementById("operations-pause");
-  let paused = false;
+  let paused = true;
 
   function paintState(state) {
     if (statusEl) {
@@ -315,15 +315,30 @@ window.CG = window.CG || {};
     applySnapshot: (snap) => { paint(snap); refreshSnifferStatus(); },
     onState: paintState,
   });
+  poller.paused = true;
+
+  async function refreshOnceNow() {
+    const wasPaused = poller.paused;
+    poller.paused = false;
+    try {
+      await poller.refresh({ supersede: true });
+      await refreshSnifferStatus();
+    } finally {
+      if (wasPaused) {
+        poller.paused = true;
+        paintState({ status: "paused_manual", lastSuccess: poller.lastSuccess, lastError: poller.lastError });
+      }
+    }
+  }
 
   document.getElementById("operations-refresh")?.addEventListener("click", () => {
-    poller.refresh({ supersede: true });
-    refreshSnifferStatus();
+    refreshOnceNow();
   });
   pauseButton?.addEventListener("click", () => {
     paused = !paused;
     poller.setPaused(paused);
-    pauseButton.textContent = paused ? "Resume" : "Pause";
+    if (!paused) poller.start();
+    pauseButton.textContent = paused ? "Auto-Poll: Off" : "Pause Auto-Poll";
     pauseButton.setAttribute("aria-pressed", String(paused));
   });
 
@@ -377,8 +392,12 @@ window.CG = window.CG || {};
   });
 
   root.onView.operations = () => {
-    poller.start();
-    refreshSnifferStatus();
+    if (paused) {
+      refreshOnceNow();
+    } else {
+      poller.start();
+      refreshSnifferStatus();
+    }
   };
   root.onLeave.operations = () => poller.suspend();
 })(window.CG);

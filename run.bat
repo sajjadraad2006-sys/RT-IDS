@@ -1,21 +1,26 @@
 @echo off
 setlocal EnableDelayedExpansion
-title CyberGuard RT-IDS Launcher
+title CyberGuard RT-IDS Console
 cd /d "%~dp0"
 
-REM --- 1. Request Administrator privileges (required for live raw packet capture) ---
+set "CG_REQUEST_LIVE=0"
+if /I "%~1"=="--live" set "CG_REQUEST_LIVE=1"
+
+REM --- 1. Check Administrator privileges (optional; only elevate if --live is requested) ---
 net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [*] Requesting Administrator privileges for CyberGuard RT-IDS...
-    set "CG_SELF=%~f0"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Start-Process -FilePath $env:CG_SELF -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
-    if !errorlevel! equ 0 (
-        exit /b 0
-    )
-    echo [!] UAC elevation was cancelled. Continuing in standard user mode ^(live raw sniffer disabled^).
-    set "CG_IS_ADMIN=0"
-) else (
+if %errorlevel% equ 0 (
     set "CG_IS_ADMIN=1"
+) else (
+    set "CG_IS_ADMIN=0"
+    if "%CG_REQUEST_LIVE%"=="1" (
+        echo [*] Requesting Administrator privileges for Live Raw Sniffer mode...
+        set "CG_SELF=%~f0"
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Start-Process -FilePath $env:CG_SELF -ArgumentList '--live' -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
+        if !errorlevel! equ 0 (
+            exit /b 0
+        )
+        echo [!] UAC elevation was cancelled. Continuing in standard user mode.
+    )
 )
 
 chcp 65001 >nul 2>&1
@@ -30,10 +35,18 @@ if "%CG_ACTIVE_BUNDLE%"=="" (
         set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-unified-cps-v4"
     )
 )
-if "%CG_IS_ADMIN%"=="1" (
-    set "CG_AUTOSTART_LIVE_WORKER=true"
-) else (
-    set "CG_AUTOSTART_LIVE_WORKER=false"
+REM Keep live background raw sniffer OFF by default to prevent flooding SQLite with host internet traffic.
+REM Pass --live (or start Sniffer manually in Live Ops UI) when running factory/lab captures.
+if "%CG_AUTOSTART_LIVE_WORKER%"=="" (
+    if "%CG_REQUEST_LIVE%"=="1" (
+        if "%CG_IS_ADMIN%"=="1" (
+            set "CG_AUTOSTART_LIVE_WORKER=true"
+        ) else (
+            set "CG_AUTOSTART_LIVE_WORKER=false"
+        )
+    ) else (
+        set "CG_AUTOSTART_LIVE_WORKER=false"
+    )
 )
 
 if not exist "%~dp0logs" mkdir "%~dp0logs"
@@ -42,11 +55,12 @@ if not exist "%~dp0data\mitre" mkdir "%~dp0data\mitre"
 
 echo ============================================================
 echo   CyberGuard RT-IDS - CPS Security Operations Console
-if "%CG_IS_ADMIN%"=="1" (
-echo   Privilege Mode: Administrator ^(Live Raw Sniffer Enabled^)
+if "%CG_AUTOSTART_LIVE_WORKER%"=="true" (
+echo   Sniffer Mode: Auto-Sniff Enabled ^(Administrator --live^)
 ) else (
-echo   Privilege Mode: Standard User ^(Uploaded Flow / EVE Mode^)
+echo   Sniffer Mode: Manual / Off ^(No automatic background capture^)
 )
+echo   Keep this window open; press Ctrl+C or run stop.bat to stop.
 echo ============================================================
 
 REM --- 2. Resolve exact Python executable path ---
