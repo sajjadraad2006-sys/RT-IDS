@@ -1,0 +1,365 @@
+{
+  "artifacts": {
+    "autoencoder.pt": {
+      "bytes": 127839,
+      "sha256": "66ba08caa49b2036e17a9149cac20b8a53249ae675c09e49a4ce084f1faee217"
+    },
+    "classifier.pkl": {
+      "bytes": 4704455,
+      "sha256": "a8497bdff296f9ca3e1ba75dd40c4b08b3920be112090a4e39c367d66885c4cd"
+    },
+    "normalizer.pkl": {
+      "bytes": 2215,
+      "sha256": "6f1f47674416eaad452b1f538d025adf1448a0b9398a838c4ad18392ac0de56b"
+    },
+    "statistical.pkl": {
+      "bytes": 1072,
+      "sha256": "833fec90a58f5bcae78186fc79a6a46cb302cac1301121065c3f1a3ab517b801"
+    }
+  },
+  "autoencoder": {
+    "architecture": "hybrid_res_ae",
+    "hidden_dims": [
+      64,
+      32,
+      8
+    ],
+    "k": 3.0,
+    "n_latent_clusters": 8,
+    "quantile": 99.0,
+    "threshold": 4.704926490783691,
+    "threshold_status": "calibrated_disjoint_validation_p99"
+  },
+  "candidate_status": "shadow_only_not_promoted",
+  "classes": [
+    "Actuator_Tampering",
+    "Benign",
+    "PortScan",
+    "Query_Rate_Flood",
+    "Sensor_Drift",
+    "Setpoint_Manipulation"
+  ],
+  "classifier": {
+    "abstention_threshold": 0.7
+  },
+  "code_revision": "c8ab8531b20aa355",
+  "coverage_contract": {
+    "evaluated_labels": [
+      "Actuator_Tampering",
+      "Benign",
+      "PortScan",
+      "Query_Rate_Flood",
+      "Sensor_Drift",
+      "Setpoint_Manipulation"
+    ],
+    "ood_only_labels": [],
+    "schema_version": "cyberguard-coverage-contract-v1",
+    "telemetry_profile": "ics-level-control-cps-46features-v4",
+    "trained_supported_labels": [
+      "Actuator_Tampering",
+      "Benign",
+      "PortScan",
+      "Query_Rate_Flood",
+      "Sensor_Drift",
+      "Setpoint_Manipulation"
+    ],
+    "unsupported_labels": []
+  },
+  "dataset_hashes": {
+    "ics_cal_v4": "ce42688f4d1fbdc0100d48e960b66a141bf67c4b026734a429c6bcb44f80d031",
+    "ics_heldout_v4": "de5f3dc6126e84d33970acae33a32081db4192d812d1122267e3038734936552",
+    "ics_train_v4": "34aa256afb1a666f61dbf8c6f628e4d8d382565e1faa58beb763fba1a2b44a0c"
+  },
+  "evaluation_only": true,
+  "feature_schema_hash": "0a92d811db2df22dac419249f783bc8464c652b8f1cb5205dd98b4ee33ec8b3d",
+  "feature_schema_version": "cyberguard-cps-features-v4",
+  "metrics": {
+    "ablation_summary": [
+      {
+        "accuracy": 0.7715,
+        "binary_roc_auc": 0.8513,
+        "macro_f1": 0.481,
+        "n_active_features": 32,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 0.1591,
+          "PortScan": 0.9601,
+          "Query_Rate_Flood": 0.4444,
+          "Sensor_Drift": 0.4138,
+          "Setpoint_Manipulation": 0.2326
+        },
+        "pipeline_f1": 0.7949,
+        "pipeline_fpr": 0.1226,
+        "variant": "A1_network_32_only",
+        "weighted_f1": 0.7542
+      },
+      {
+        "accuracy": 0.8219,
+        "binary_roc_auc": 0.9142,
+        "macro_f1": 0.536,
+        "n_active_features": 44,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 0.2045,
+          "PortScan": 0.9939,
+          "Query_Rate_Flood": 0.8889,
+          "Sensor_Drift": 0.8448,
+          "Setpoint_Manipulation": 0.1395
+        },
+        "pipeline_f1": 0.869,
+        "pipeline_fpr": 0.0986,
+        "variant": "A2_network_ot_44_no_twin",
+        "weighted_f1": 0.804
+      },
+      {
+        "accuracy": 0.6835,
+        "binary_roc_auc": 0.7781,
+        "macro_f1": 0.6513,
+        "n_active_features": 2,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 1.0,
+          "PortScan": 1.0,
+          "Query_Rate_Flood": 1.0,
+          "Sensor_Drift": 1.0,
+          "Setpoint_Manipulation": 1.0
+        },
+        "pipeline_f1": 0.8075,
+        "pipeline_fpr": 0.5913,
+        "variant": "A3_physical_twin_2_only",
+        "weighted_f1": 0.6466
+      },
+      {
+        "accuracy": 0.9678,
+        "binary_roc_auc": 0.9962,
+        "macro_f1": 0.9469,
+        "n_active_features": 46,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 1.0,
+          "PortScan": 0.9939,
+          "Query_Rate_Flood": 0.9333,
+          "Sensor_Drift": 0.9828,
+          "Setpoint_Manipulation": 1.0
+        },
+        "pipeline_f1": 0.9733,
+        "pipeline_fpr": 0.0529,
+        "variant": "A4_full_cyberguard_cps_46",
+        "weighted_f1": 0.9689
+      }
+    ],
+    "feature_schema_version": "cyberguard-cps-features-v4",
+    "heldout_evaluation": {
+      "autoencoder_binary": {
+        "f1": 0.8129,
+        "fpr": 0.0024,
+        "precision": 0.9972,
+        "recall": 0.686
+      },
+      "classifier_binary": {
+        "f1": 0.9702,
+        "fpr": 0.0457,
+        "precision": 0.9637,
+        "recall": 0.9767
+      },
+      "classifier_multiclass": {
+        "accuracy": 0.9678,
+        "binary_pr_auc": 0.9971,
+        "binary_roc_auc": 0.9962,
+        "confusion_matrix": [
+          [
+            44,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            395,
+            1,
+            3,
+            0,
+            17
+          ],
+          [
+            0,
+            2,
+            324,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            6,
+            0,
+            39,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            57,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            43
+          ]
+        ],
+        "confusion_matrix_labels": [
+          "Actuator_Tampering",
+          "Benign",
+          "PortScan",
+          "Query_Rate_Flood",
+          "Sensor_Drift",
+          "Setpoint_Manipulation"
+        ],
+        "macro_f1": 0.9469,
+        "macro_precision": 0.9366,
+        "macro_recall": 0.9655,
+        "per_class": {
+          "Actuator_Tampering": {
+            "f1": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "support": 44
+          },
+          "Benign": {
+            "f1": 0.9634,
+            "precision": 0.9777,
+            "recall": 0.9495,
+            "support": 416
+          },
+          "PortScan": {
+            "f1": 0.9954,
+            "precision": 0.9969,
+            "recall": 0.9939,
+            "support": 326
+          },
+          "Query_Rate_Flood": {
+            "f1": 0.8966,
+            "precision": 0.9286,
+            "recall": 0.8667,
+            "support": 45
+          },
+          "Sensor_Drift": {
+            "f1": 0.9913,
+            "precision": 1.0,
+            "recall": 0.9828,
+            "support": 58
+          },
+          "Setpoint_Manipulation": {
+            "f1": 0.835,
+            "precision": 0.7167,
+            "recall": 1.0,
+            "support": 43
+          }
+        },
+        "weighted_f1": 0.9689
+      },
+      "eval_latency_ms": 43.79,
+      "heldout_flows": 932,
+      "n_active_features": 46,
+      "routed_pipeline_binary": {
+        "f1": 0.9733,
+        "fpr": 0.0529,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 1.0,
+          "PortScan": 0.9939,
+          "Query_Rate_Flood": 0.9333,
+          "Sensor_Drift": 0.9828,
+          "Setpoint_Manipulation": 1.0
+        },
+        "precision": 0.9586,
+        "recall": 0.9884,
+        "routing_counts": {
+          "benign": 400,
+          "human_review": 5,
+          "known_attack": 523,
+          "unknown_anomaly_review": 4
+        }
+      },
+      "thresholds": {
+        "ae": 4.7049,
+        "clf_conf": 0.7,
+        "clf_temp": 0.825,
+        "stat": 12.1817
+      },
+      "top_features": [
+        {
+          "feature": "src_unique_dst_ports_win",
+          "importance": 0.28638
+        },
+        {
+          "feature": "syn_flag_count",
+          "importance": 0.19952
+        },
+        {
+          "feature": "actuation_safety_conflict",
+          "importance": 0.13288
+        },
+        {
+          "feature": "physical_residual_score",
+          "importance": 0.05815
+        },
+        {
+          "feature": "host_pair_flow_rate_win",
+          "importance": 0.05051
+        },
+        {
+          "feature": "rst_flag_count",
+          "importance": 0.04991
+        },
+        {
+          "feature": "packet_length_mean",
+          "importance": 0.03566
+        },
+        {
+          "feature": "total_bwd_bytes",
+          "importance": 0.02332
+        },
+        {
+          "feature": "pkt_len_cv",
+          "importance": 0.013
+        },
+        {
+          "feature": "fwd_header_len",
+          "importance": 0.0103
+        },
+        {
+          "feature": "flow_bytes_ratio",
+          "importance": 0.01014
+        },
+        {
+          "feature": "flow_duration",
+          "importance": 0.0094
+        }
+      ],
+      "variant": "A4_full_cyberguard_cps_46"
+    },
+    "n_features": 46,
+    "schema_version": "cyberguard-ics-metrics-v4"
+  },
+  "pipeline_version": "cyberguard-pipeline-v2",
+  "production_approved": false,
+  "reproducibility": {},
+  "routing_calibration": {
+    "autoencoder_error_threshold": 4.704926490783691,
+    "calibration_dataset_hashes": {
+      "ics_cal_v4": "ce42688f4d1fbdc0100d48e960b66a141bf67c4b026734a429c6bcb44f80d031",
+      "ics_heldout_v4": "de5f3dc6126e84d33970acae33a32081db4192d812d1122267e3038734936552",
+      "ics_train_v4": "34aa256afb1a666f61dbf8c6f628e4d8d382565e1faa58beb763fba1a2b44a0c"
+    },
+    "calibration_source": "capture-disjoint Run 1 calibration partition (72/28 forward split)",
+    "known_attack_confidence_threshold": 0.7,
+    "statistical_anomaly_threshold": 12.181677892029242
+  },
+  "routing_schema_version": "cyberguard-routing-v2",
+  "schema_version": "cyberguard-artifacts-v1"
+}

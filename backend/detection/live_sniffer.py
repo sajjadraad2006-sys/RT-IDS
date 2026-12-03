@@ -49,9 +49,16 @@ def parse_ot_payload(src_port: int, dst_port: int, payload: bytes) -> tuple[int 
     if 20000 in ports and len(payload) >= 13 and payload[0:2] == b"\x05\x64":
         fc = payload[12]
         return fc, (fc in _DNP3_READ_FCS), (fc in _DNP3_WRITE_FCS)
-    # S7comm over TPKT/COTP (port 102)
+    # S7comm over TPKT/COTP (port 102): Job (0x01)/Userdata (0x07) have 10-byte S7 header (FC@17),
+    # while Ack (0x02)/Ack_Data (0x03) have 12-byte S7 header (FC@19).
     if 102 in ports and len(payload) >= 18 and payload[0:2] == b"\x03\x00" and payload[7] == 0x32:
-        fc = payload[17]
+        rosctr = payload[8]
+        if rosctr in (0x02, 0x03):
+            if len(payload) < 20:
+                return None, False, False
+            fc = payload[19]
+        else:
+            fc = payload[17]
         return fc, (fc == 0x04), (fc in (0x05, 0x28, 0x29))
     # MQTT (port 1883 / 8883)
     if (1883 in ports or 8883 in ports) and len(payload) >= 2:

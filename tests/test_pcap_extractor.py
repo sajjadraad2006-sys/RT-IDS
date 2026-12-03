@@ -393,4 +393,61 @@ def test_v4_bundle_end_to_end_eval_and_site_local_recalibration(tmp_path):
     validate_artifact_bundle(out_bundle)
 
 
+def test_s7comm_ack_data_and_align_flows_with_telemetry(tmp_path):
+    """Verify S7comm Job/Ack_Data FC parsing and synchronized physical-twin fusion."""
+    from backend.detection.live_sniffer import parse_ot_payload
+    from backend.detection.pcap_extractor import align_flows_with_telemetry
+    from backend.safety.physical_twin import PhysicalTwinMonitor
+
+    # S7comm Job Read (0x04) vs Ack_Data Write (0x05 at offset 19)
+    s7_job_read = bytes.fromhex("0300001f02f080320100000002000e00000401120a10020036000184000000")
+    s7_ack_write = bytes.fromhex("0300001602f0803203000000030002000100000501ff")
+    assert parse_ot_payload(56513, 102, s7_job_read) == (0x04, True, False)
+    assert parse_ot_payload(102, 56513, s7_ack_write) == (0x05, False, True)
+
+    t0 = 1796303500.0
+    frames = [
+        (t0 + 0.1, _ipv4_tcp_frame("192.168.10.100", "192.168.10.1", 56513, 102, 0x18, payload=s7_job_read)),
+        (t0 + 0.2, _ipv4_tcp_frame("192.168.10.1", "192.168.10.100", 102, 56513, 0x18, payload=s7_ack_write)),
+        (t0 + 0.3, _ipv4_tcp_frame("192.168.10.100", "192.168.10.1", 56513, 102, 0x14, payload=b"")),
+        (t0 + 2.5, _ipv4_tcp_frame("192.168.10.100", "192.168.10.1", 56514, 102, 0x18, payload=s7_job_read)),
+        (t0 + 2.6, _ipv4_tcp_frame("192.168.10.1", "192.168.10.100", 102, 56514, 0x18, payload=s7_ack_write)),
+    ]
+    pcap_path = tmp_path / "s7_sync.pcap"
+    _write_classic_pcap(pcap_path, frames)
+    X, _ts_ns, dicts, _ = extract_pcap_flows(
+        pcap_path, idle_timeout_sec=1.0, active_timeout_sec=0.95, schema_version="v4"
+    )
+    assert len(X) == 2
+    assert X[0, FEATURE_NAMES_V4.index("ics_write_vs_read_ratio")] == pytest.approx(0.5, abs=1e-6)
+
+    # Synchronized physical telemetry: t0..t0+1.0 normal, t0+2.0..t0+3.0 anomaly
+    rng = np.random.default_rng(7)
+    benign_mat = np.column_stack([
+        5.0 + rng.normal(0, 0.05, 40),
+        1.8 + rng.normal(0, 0.02, 40),
+        2.5 + rng.normal(0, 0.05, 40),
+        np.full(40, 2.5),
+        np.full(40, 5.0),
+    ])
+    twin = PhysicalTwinMonitor().fit(benign_mat, feature_names=["Level", "Flow", "Fill_Valve", "Discharge_Valve", "Setpoint"])
+
+    tel_ts = np.array([t0 + i * 0.2 for i in range(16)])
+    tel_vals = benign_mat[:16].copy()
+    tel_lbls = ["Benign"] * 16
+    for i in range(10, 16):
+        tel_vals[i, 2] = 10.0
+        tel_vals[i, 3] = 0.0
+        tel_vals[i, 0] = 9.0
+        tel_lbls[i] = "Actuator_Tampering"
+
+    X_fused, flow_lbls = align_flows_with_telemetry(X, dicts, tel_ts, tel_vals, twin, telemetry_labels=tel_lbls)
+    assert flow_lbls == ["Benign", "Actuator_Tampering"]
+    idx_res = FEATURE_NAMES_V4.index("physical_residual_score")
+    idx_conf = FEATURE_NAMES_V4.index("actuation_safety_conflict")
+    assert X_fused[1, idx_res] > X_fused[0, idx_res]
+    assert X_fused[1, idx_conf] >= 0.5
+
+
+
 

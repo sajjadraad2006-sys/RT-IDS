@@ -1,0 +1,823 @@
+{
+  "schema_version": "cyberguard-ics-ablation-report-v1",
+  "elapsed_s": 48.27,
+  "splits": {
+    "train": {
+      "Actuator_Tampering": 94,
+      "Benign": 565,
+      "PortScan": 349,
+      "Query_Rate_Flood": 47,
+      "Sensor_Drift": 125,
+      "Setpoint_Manipulation": 94
+    },
+    "cal": {
+      "Actuator_Tampering": 37,
+      "Benign": 220,
+      "PortScan": 136,
+      "Query_Rate_Flood": 18,
+      "Sensor_Drift": 48,
+      "Setpoint_Manipulation": 36
+    },
+    "heldout": {
+      "Actuator_Tampering": 44,
+      "Benign": 416,
+      "PortScan": 326,
+      "Query_Rate_Flood": 45,
+      "Sensor_Drift": 58,
+      "Setpoint_Manipulation": 43
+    }
+  },
+  "ablation_results": [
+    {
+      "variant": "A1_network_32_only",
+      "n_active_features": 32,
+      "heldout_flows": 932,
+      "classifier_multiclass": {
+        "accuracy": 0.7715,
+        "macro_precision": 0.5721,
+        "macro_recall": 0.4475,
+        "macro_f1": 0.481,
+        "weighted_f1": 0.7542,
+        "binary_roc_auc": 0.8513,
+        "binary_pr_auc": 0.9099,
+        "per_class": {
+          "Actuator_Tampering": {
+            "precision": 0.1364,
+            "recall": 0.0682,
+            "f1": 0.0909,
+            "support": 44
+          },
+          "Benign": {
+            "precision": 0.7205,
+            "recall": 0.8798,
+            "f1": 0.7922,
+            "support": 416
+          },
+          "PortScan": {
+            "precision": 0.9968,
+            "recall": 0.954,
+            "f1": 0.9749,
+            "support": 326
+          },
+          "Query_Rate_Flood": {
+            "precision": 0.75,
+            "recall": 0.3333,
+            "f1": 0.4615,
+            "support": 45
+          },
+          "Sensor_Drift": {
+            "precision": 0.6923,
+            "recall": 0.3103,
+            "f1": 0.4286,
+            "support": 58
+          },
+          "Setpoint_Manipulation": {
+            "precision": 0.1364,
+            "recall": 0.1395,
+            "f1": 0.1379,
+            "support": 43
+          }
+        },
+        "confusion_matrix_labels": [
+          "Actuator_Tampering",
+          "Benign",
+          "PortScan",
+          "Query_Rate_Flood",
+          "Sensor_Drift",
+          "Setpoint_Manipulation"
+        ],
+        "confusion_matrix": [
+          [
+            3,
+            37,
+            0,
+            0,
+            1,
+            3
+          ],
+          [
+            15,
+            366,
+            0,
+            3,
+            6,
+            26
+          ],
+          [
+            1,
+            13,
+            311,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            25,
+            1,
+            15,
+            0,
+            4
+          ],
+          [
+            1,
+            34,
+            0,
+            1,
+            18,
+            4
+          ],
+          [
+            2,
+            33,
+            0,
+            1,
+            1,
+            6
+          ]
+        ]
+      },
+      "classifier_binary": {
+        "precision": 0.9942,
+        "recall": 0.6628,
+        "f1": 0.7953,
+        "fpr": 0.0048
+      },
+      "autoencoder_binary": {
+        "precision": 0.9971,
+        "recall": 0.6647,
+        "f1": 0.7977,
+        "fpr": 0.0024
+      },
+      "routed_pipeline_binary": {
+        "precision": 0.88,
+        "recall": 0.7248,
+        "f1": 0.7949,
+        "fpr": 0.1226,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 0.1591,
+          "PortScan": 0.9601,
+          "Query_Rate_Flood": 0.4444,
+          "Sensor_Drift": 0.4138,
+          "Setpoint_Manipulation": 0.2326
+        },
+        "routing_counts": {
+          "benign": 507,
+          "human_review": 80,
+          "known_attack": 344,
+          "unknown_anomaly_review": 1
+        }
+      },
+      "thresholds": {
+        "stat": 12.1817,
+        "clf_conf": 0.675,
+        "clf_temp": 0.946,
+        "ae": 3.6892
+      },
+      "eval_latency_ms": 22.09,
+      "top_features": [
+        {
+          "feature": "rst_flag_count",
+          "importance": 0.44512
+        },
+        {
+          "feature": "syn_flag_count",
+          "importance": 0.20989
+        },
+        {
+          "feature": "packet_length_mean",
+          "importance": 0.0319
+        },
+        {
+          "feature": "bytes_per_sec",
+          "importance": 0.03126
+        },
+        {
+          "feature": "fwd_header_len",
+          "importance": 0.02824
+        },
+        {
+          "feature": "flow_bytes_ratio",
+          "importance": 0.02243
+        },
+        {
+          "feature": "avg_pkt_size",
+          "importance": 0.01634
+        },
+        {
+          "feature": "packet_length_std",
+          "importance": 0.01526
+        },
+        {
+          "feature": "ack_flag_count",
+          "importance": 0.01499
+        },
+        {
+          "feature": "flow_iat_std",
+          "importance": 0.01446
+        },
+        {
+          "feature": "fwd_packet_length_mean",
+          "importance": 0.01442
+        },
+        {
+          "feature": "total_fwd_packets",
+          "importance": 0.01264
+        }
+      ]
+    },
+    {
+      "variant": "A2_network_ot_44_no_twin",
+      "n_active_features": 44,
+      "heldout_flows": 932,
+      "classifier_multiclass": {
+        "accuracy": 0.8219,
+        "macro_precision": 0.5816,
+        "macro_recall": 0.5258,
+        "macro_f1": 0.536,
+        "weighted_f1": 0.804,
+        "binary_roc_auc": 0.9142,
+        "binary_pr_auc": 0.9504,
+        "per_class": {
+          "Actuator_Tampering": {
+            "precision": 0.1579,
+            "recall": 0.0682,
+            "f1": 0.0952,
+            "support": 44
+          },
+          "Benign": {
+            "precision": 0.8051,
+            "recall": 0.9038,
+            "f1": 0.8516,
+            "support": 416
+          },
+          "PortScan": {
+            "precision": 1.0,
+            "recall": 0.9939,
+            "f1": 0.9969,
+            "support": 326
+          },
+          "Query_Rate_Flood": {
+            "precision": 0.8095,
+            "recall": 0.3778,
+            "f1": 0.5152,
+            "support": 45
+          },
+          "Sensor_Drift": {
+            "precision": 0.6232,
+            "recall": 0.7414,
+            "f1": 0.6772,
+            "support": 58
+          },
+          "Setpoint_Manipulation": {
+            "precision": 0.0938,
+            "recall": 0.0698,
+            "f1": 0.08,
+            "support": 43
+          }
+        },
+        "confusion_matrix_labels": [
+          "Actuator_Tampering",
+          "Benign",
+          "PortScan",
+          "Query_Rate_Flood",
+          "Sensor_Drift",
+          "Setpoint_Manipulation"
+        ],
+        "confusion_matrix": [
+          [
+            3,
+            35,
+            0,
+            0,
+            2,
+            4
+          ],
+          [
+            13,
+            376,
+            0,
+            0,
+            4,
+            23
+          ],
+          [
+            0,
+            2,
+            324,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            8,
+            0,
+            17,
+            20,
+            0
+          ],
+          [
+            0,
+            9,
+            0,
+            4,
+            43,
+            2
+          ],
+          [
+            3,
+            37,
+            0,
+            0,
+            0,
+            3
+          ]
+        ]
+      },
+      "classifier_binary": {
+        "precision": 0.9948,
+        "recall": 0.7481,
+        "f1": 0.854,
+        "fpr": 0.0048
+      },
+      "autoencoder_binary": {
+        "precision": 0.9971,
+        "recall": 0.6725,
+        "f1": 0.8032,
+        "fpr": 0.0024
+      },
+      "routed_pipeline_binary": {
+        "precision": 0.9126,
+        "recall": 0.8295,
+        "f1": 0.869,
+        "fpr": 0.0986,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 0.2045,
+          "PortScan": 0.9939,
+          "Query_Rate_Flood": 0.8889,
+          "Sensor_Drift": 0.8448,
+          "Setpoint_Manipulation": 0.1395
+        },
+        "routing_counts": {
+          "benign": 463,
+          "human_review": 77,
+          "known_attack": 388,
+          "unknown_anomaly_review": 4
+        }
+      },
+      "thresholds": {
+        "stat": 12.1817,
+        "clf_conf": 0.675,
+        "clf_temp": 0.9933,
+        "ae": 2.9938
+      },
+      "eval_latency_ms": 20.42,
+      "top_features": [
+        {
+          "feature": "src_unique_dst_ports_win",
+          "importance": 0.20232
+        },
+        {
+          "feature": "host_pair_flow_rate_win",
+          "importance": 0.08295
+        },
+        {
+          "feature": "pkt_len_cv",
+          "importance": 0.07745
+        },
+        {
+          "feature": "syn_flag_count",
+          "importance": 0.07213
+        },
+        {
+          "feature": "total_bwd_bytes",
+          "importance": 0.0534
+        },
+        {
+          "feature": "packet_length_mean",
+          "importance": 0.05183
+        },
+        {
+          "feature": "rst_flag_count",
+          "importance": 0.04928
+        },
+        {
+          "feature": "total_fwd_bytes",
+          "importance": 0.02493
+        },
+        {
+          "feature": "fwd_header_len",
+          "importance": 0.02327
+        },
+        {
+          "feature": "flow_iat_std",
+          "importance": 0.02087
+        },
+        {
+          "feature": "flow_bytes_ratio",
+          "importance": 0.01968
+        },
+        {
+          "feature": "ack_flag_count",
+          "importance": 0.0195
+        }
+      ]
+    },
+    {
+      "variant": "A3_physical_twin_2_only",
+      "n_active_features": 2,
+      "heldout_flows": 932,
+      "classifier_multiclass": {
+        "accuracy": 0.6835,
+        "macro_precision": 0.6605,
+        "macro_recall": 0.7204,
+        "macro_f1": 0.6513,
+        "weighted_f1": 0.6466,
+        "binary_roc_auc": 0.7781,
+        "binary_pr_auc": 0.7699,
+        "per_class": {
+          "Actuator_Tampering": {
+            "precision": 0.9773,
+            "recall": 0.9773,
+            "f1": 0.9773,
+            "support": 44
+          },
+          "Benign": {
+            "precision": 1.0,
+            "recall": 0.4087,
+            "f1": 0.5802,
+            "support": 416
+          },
+          "PortScan": {
+            "precision": 0.5621,
+            "recall": 1.0,
+            "f1": 0.7196,
+            "support": 326
+          },
+          "Query_Rate_Flood": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 45
+          },
+          "Sensor_Drift": {
+            "precision": 0.8382,
+            "recall": 0.9828,
+            "f1": 0.9048,
+            "support": 58
+          },
+          "Setpoint_Manipulation": {
+            "precision": 0.5857,
+            "recall": 0.9535,
+            "f1": 0.7257,
+            "support": 43
+          }
+        },
+        "confusion_matrix_labels": [
+          "Actuator_Tampering",
+          "Benign",
+          "PortScan",
+          "Query_Rate_Flood",
+          "Sensor_Drift",
+          "Setpoint_Manipulation"
+        ],
+        "confusion_matrix": [
+          [
+            43,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            170,
+            209,
+            0,
+            8,
+            29
+          ],
+          [
+            0,
+            0,
+            326,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            45,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0,
+            0,
+            57,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            2,
+            41
+          ]
+        ]
+      },
+      "classifier_binary": {
+        "precision": 0.8824,
+        "recall": 0.2616,
+        "f1": 0.4036,
+        "fpr": 0.0433
+      },
+      "autoencoder_binary": {
+        "precision": 0.9223,
+        "recall": 0.1841,
+        "f1": 0.3069,
+        "fpr": 0.0192
+      },
+      "routed_pipeline_binary": {
+        "precision": 0.6772,
+        "recall": 1.0,
+        "f1": 0.8075,
+        "fpr": 0.5913,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 1.0,
+          "PortScan": 1.0,
+          "Query_Rate_Flood": 1.0,
+          "Sensor_Drift": 1.0,
+          "Setpoint_Manipulation": 1.0
+        },
+        "routing_counts": {
+          "human_review": 609,
+          "known_attack": 153,
+          "benign": 170
+        }
+      },
+      "thresholds": {
+        "stat": 4.2657,
+        "clf_conf": 0.825,
+        "clf_temp": 0.8531,
+        "ae": 85.7208
+      },
+      "eval_latency_ms": 19.02,
+      "top_features": [
+        {
+          "feature": "actuation_safety_conflict",
+          "importance": 0.62592
+        },
+        {
+          "feature": "physical_residual_score",
+          "importance": 0.37408
+        },
+        {
+          "feature": "ics_func_code_novelty",
+          "importance": 0.0
+        },
+        {
+          "feature": "ics_write_vs_read_ratio",
+          "importance": 0.0
+        },
+        {
+          "feature": "l2_mac_ip_changes_win",
+          "importance": 0.0
+        },
+        {
+          "feature": "is_ics_ot_port",
+          "importance": 0.0
+        },
+        {
+          "feature": "iat_periodicity_score",
+          "importance": 0.0
+        },
+        {
+          "feature": "pkt_len_cv",
+          "importance": 0.0
+        },
+        {
+          "feature": "zero_payload_pkt_ratio",
+          "importance": 0.0
+        },
+        {
+          "feature": "host_pair_flow_rate_win",
+          "importance": 0.0
+        },
+        {
+          "feature": "src_unique_dst_ips_win",
+          "importance": 0.0
+        },
+        {
+          "feature": "src_unique_dst_ports_win",
+          "importance": 0.0
+        }
+      ]
+    },
+    {
+      "variant": "A4_full_cyberguard_cps_46",
+      "n_active_features": 46,
+      "heldout_flows": 932,
+      "classifier_multiclass": {
+        "accuracy": 0.9678,
+        "macro_precision": 0.9366,
+        "macro_recall": 0.9655,
+        "macro_f1": 0.9469,
+        "weighted_f1": 0.9689,
+        "binary_roc_auc": 0.9962,
+        "binary_pr_auc": 0.9971,
+        "per_class": {
+          "Actuator_Tampering": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 44
+          },
+          "Benign": {
+            "precision": 0.9777,
+            "recall": 0.9495,
+            "f1": 0.9634,
+            "support": 416
+          },
+          "PortScan": {
+            "precision": 0.9969,
+            "recall": 0.9939,
+            "f1": 0.9954,
+            "support": 326
+          },
+          "Query_Rate_Flood": {
+            "precision": 0.9286,
+            "recall": 0.8667,
+            "f1": 0.8966,
+            "support": 45
+          },
+          "Sensor_Drift": {
+            "precision": 1.0,
+            "recall": 0.9828,
+            "f1": 0.9913,
+            "support": 58
+          },
+          "Setpoint_Manipulation": {
+            "precision": 0.7167,
+            "recall": 1.0,
+            "f1": 0.835,
+            "support": 43
+          }
+        },
+        "confusion_matrix_labels": [
+          "Actuator_Tampering",
+          "Benign",
+          "PortScan",
+          "Query_Rate_Flood",
+          "Sensor_Drift",
+          "Setpoint_Manipulation"
+        ],
+        "confusion_matrix": [
+          [
+            44,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            395,
+            1,
+            3,
+            0,
+            17
+          ],
+          [
+            0,
+            2,
+            324,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            6,
+            0,
+            39,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            0,
+            57,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            43
+          ]
+        ]
+      },
+      "classifier_binary": {
+        "precision": 0.9637,
+        "recall": 0.9767,
+        "f1": 0.9702,
+        "fpr": 0.0457
+      },
+      "autoencoder_binary": {
+        "precision": 0.9972,
+        "recall": 0.686,
+        "f1": 0.8129,
+        "fpr": 0.0024
+      },
+      "routed_pipeline_binary": {
+        "precision": 0.9586,
+        "recall": 0.9884,
+        "f1": 0.9733,
+        "fpr": 0.0529,
+        "per_attack_detection_rate": {
+          "Actuator_Tampering": 1.0,
+          "PortScan": 0.9939,
+          "Query_Rate_Flood": 0.9333,
+          "Sensor_Drift": 0.9828,
+          "Setpoint_Manipulation": 1.0
+        },
+        "routing_counts": {
+          "benign": 400,
+          "known_attack": 523,
+          "human_review": 5,
+          "unknown_anomaly_review": 4
+        }
+      },
+      "thresholds": {
+        "stat": 12.1817,
+        "clf_conf": 0.7,
+        "clf_temp": 0.825,
+        "ae": 4.7049
+      },
+      "eval_latency_ms": 43.79,
+      "top_features": [
+        {
+          "feature": "src_unique_dst_ports_win",
+          "importance": 0.28638
+        },
+        {
+          "feature": "syn_flag_count",
+          "importance": 0.19952
+        },
+        {
+          "feature": "actuation_safety_conflict",
+          "importance": 0.13288
+        },
+        {
+          "feature": "physical_residual_score",
+          "importance": 0.05815
+        },
+        {
+          "feature": "host_pair_flow_rate_win",
+          "importance": 0.05051
+        },
+        {
+          "feature": "rst_flag_count",
+          "importance": 0.04991
+        },
+        {
+          "feature": "packet_length_mean",
+          "importance": 0.03566
+        },
+        {
+          "feature": "total_bwd_bytes",
+          "importance": 0.02332
+        },
+        {
+          "feature": "pkt_len_cv",
+          "importance": 0.013
+        },
+        {
+          "feature": "fwd_header_len",
+          "importance": 0.0103
+        },
+        {
+          "feature": "flow_bytes_ratio",
+          "importance": 0.01014
+        },
+        {
+          "feature": "flow_duration",
+          "importance": 0.0094
+        }
+      ]
+    }
+  ]
+}

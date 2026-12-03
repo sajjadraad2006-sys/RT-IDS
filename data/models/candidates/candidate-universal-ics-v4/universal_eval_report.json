@@ -1,0 +1,492 @@
+{
+  "schema_version": "cyberguard-universal-ics-eval-v1",
+  "elapsed_seconds": 597.51,
+  "physical_twin_cross_plant_hai": {
+    "n_channels": 86,
+    "train_rows": 896400,
+    "cmd_pos_pairs_auto_detected": 6,
+    "fit_seconds": 25.81,
+    "res_p99_calib": 4.3766,
+    "hai_test1": {
+      "rows": 54000,
+      "attack_rows": 2981,
+      "residual_roc_auc": 0.9101,
+      "residual_pr_auc": 0.7211,
+      "conflict_roc_auc": 0.6812,
+      "combined_risk_roc_auc": 0.9107,
+      "combined_risk_pr_auc": 0.723,
+      "benign_p99_residual": 2.0107,
+      "benign_p99_conflict": 0.0,
+      "invariant_i5_f1": 0.7232,
+      "invariant_i5_precision": 0.8599,
+      "invariant_i5_recall": 0.624,
+      "invariant_i5_fpr": 0.0059,
+      "best_f1": 0.727,
+      "best_thr_risk": 0.8906,
+      "best_f1_fpr": 0.0077,
+      "episodes_total": 14,
+      "episodes_detected_i5": 13,
+      "episodes_detected_best": 14,
+      "episode_recall_i5": 0.9286
+    },
+    "hai_test2": {
+      "rows": 230400,
+      "attack_rows": 8403,
+      "residual_roc_auc": 0.6897,
+      "residual_pr_auc": 0.3565,
+      "conflict_roc_auc": 0.664,
+      "combined_risk_roc_auc": 0.6893,
+      "combined_risk_pr_auc": 0.3576,
+      "benign_p99_residual": 2.1299,
+      "benign_p99_conflict": 0.2116,
+      "invariant_i5_f1": 0.4438,
+      "invariant_i5_precision": 0.6759,
+      "invariant_i5_recall": 0.3304,
+      "invariant_i5_fpr": 0.006,
+      "best_f1": 0.4461,
+      "best_thr_risk": 1.0909,
+      "best_f1_fpr": 0.0049,
+      "episodes_total": 38,
+      "episodes_detected_i5": 21,
+      "episodes_detected_best": 20,
+      "episode_recall_i5": 0.5526
+    },
+    "hai_pooled_test1_test2": {
+      "rows": 284400,
+      "attack_rows": 11384,
+      "residual_roc_auc": 0.7507,
+      "residual_pr_auc": 0.4384,
+      "conflict_roc_auc": 0.668,
+      "combined_risk_roc_auc": 0.7506,
+      "combined_risk_pr_auc": 0.4398,
+      "benign_p99_residual": 2.107,
+      "benign_p99_conflict": 0.2116,
+      "invariant_i5_f1": 0.5252,
+      "invariant_i5_precision": 0.7394,
+      "invariant_i5_recall": 0.4072,
+      "invariant_i5_fpr": 0.006,
+      "best_f1": 0.5256,
+      "best_thr_risk": 1.0415,
+      "best_f1_fpr": 0.0054,
+      "episodes_total": 52,
+      "episodes_detected_i5": 34,
+      "episodes_detected_best": 33,
+      "episode_recall_i5": 0.6538
+    },
+    "subsystem_twins_on_test1": {
+      "P1_Boiler_Valves_Pumps": {
+        "rows": 54000,
+        "attack_rows": 2981,
+        "residual_roc_auc": 0.7512,
+        "residual_pr_auc": 0.4415,
+        "conflict_roc_auc": 0.6812,
+        "combined_risk_roc_auc": 0.7615,
+        "combined_risk_pr_auc": 0.4576,
+        "benign_p99_residual": 1.9275,
+        "benign_p99_conflict": 0.0,
+        "invariant_i5_f1": 0.4831,
+        "invariant_i5_precision": 0.8194,
+        "invariant_i5_recall": 0.3425,
+        "invariant_i5_fpr": 0.0044,
+        "best_f1": 0.5196,
+        "best_thr_risk": 0.8408,
+        "best_f1_fpr": 0.0072,
+        "episodes_total": 14,
+        "episodes_detected_i5": 14,
+        "episodes_detected_best": 14,
+        "episode_recall_i5": 1.0,
+        "n_channels": 37,
+        "cmd_pos_pairs": 6
+      },
+      "P2_Steam_Turbine": {
+        "rows": 54000,
+        "attack_rows": 2981,
+        "residual_roc_auc": 0.4755,
+        "residual_pr_auc": 0.0537,
+        "conflict_roc_auc": 0.5,
+        "combined_risk_roc_auc": 0.4755,
+        "combined_risk_pr_auc": 0.0537,
+        "benign_p99_residual": 1.2943,
+        "benign_p99_conflict": 0.0,
+        "invariant_i5_f1": 0.0,
+        "invariant_i5_precision": 0.0,
+        "invariant_i5_recall": 0.0,
+        "invariant_i5_fpr": 0.0002,
+        "best_f1": 0.0071,
+        "best_thr_risk": 0.6,
+        "best_f1_fpr": 0.0018,
+        "episodes_total": 14,
+        "episodes_detected_i5": 0,
+        "episodes_detected_best": 7,
+        "episode_recall_i5": 0.0,
+        "n_channels": 24,
+        "cmd_pos_pairs": 0
+      },
+      "P3_Water_Treatment": {
+        "rows": 54000,
+        "attack_rows": 2981,
+        "residual_roc_auc": 0.4411,
+        "residual_pr_auc": 0.0489,
+        "conflict_roc_auc": 0.5,
+        "combined_risk_roc_auc": 0.4411,
+        "combined_risk_pr_auc": 0.0489,
+        "benign_p99_residual": 1.6117,
+        "benign_p99_conflict": 0.0,
+        "invariant_i5_f1": 0.007,
+        "invariant_i5_precision": 0.0679,
+        "invariant_i5_recall": 0.0037,
+        "invariant_i5_fpr": 0.003,
+        "best_f1": 0.0123,
+        "best_thr_risk": 0.6409,
+        "best_f1_fpr": 0.0114,
+        "episodes_total": 14,
+        "episodes_detected_i5": 8,
+        "episodes_detected_best": 10,
+        "episode_recall_i5": 0.5714,
+        "n_channels": 7,
+        "cmd_pos_pairs": 0
+      },
+      "P4_HIL_Thermal_Load": {
+        "rows": 54000,
+        "attack_rows": 2981,
+        "residual_roc_auc": 0.5502,
+        "residual_pr_auc": 0.0643,
+        "conflict_roc_auc": 0.5006,
+        "combined_risk_roc_auc": 0.5502,
+        "combined_risk_pr_auc": 0.0643,
+        "benign_p99_residual": 1.7986,
+        "benign_p99_conflict": 0.0,
+        "invariant_i5_f1": 0.0107,
+        "invariant_i5_precision": 0.0885,
+        "invariant_i5_recall": 0.0057,
+        "invariant_i5_fpr": 0.0034,
+        "best_f1": 0.0438,
+        "best_thr_risk": 0.6,
+        "best_f1_fpr": 0.0186,
+        "episodes_total": 14,
+        "episodes_detected_i5": 9,
+        "episodes_detected_best": 10,
+        "episode_recall_i5": 0.6429,
+        "n_channels": 11,
+        "cmd_pos_pairs": 0
+      }
+    },
+    "haiend_23_05": {
+      "n_channels": 225,
+      "fit_seconds": 31.16,
+      "res_p99_calib": 5.8709,
+      "haiend_test1": {
+        "rows": 54000,
+        "attack_rows": 2981,
+        "residual_roc_auc": 0.9066,
+        "residual_pr_auc": 0.6767,
+        "conflict_roc_auc": 0.6902,
+        "combined_risk_roc_auc": 0.9089,
+        "combined_risk_pr_auc": 0.6859,
+        "benign_p99_residual": 1.9411,
+        "benign_p99_conflict": 0.0,
+        "invariant_i5_f1": 0.6591,
+        "invariant_i5_precision": 0.8733,
+        "invariant_i5_recall": 0.5294,
+        "invariant_i5_fpr": 0.0045,
+        "best_f1": 0.7096,
+        "best_thr_risk": 0.8215,
+        "best_f1_fpr": 0.0061,
+        "episodes_total": 14,
+        "episodes_detected_i5": 13,
+        "episodes_detected_best": 13,
+        "episode_recall_i5": 0.9286
+      },
+      "haiend_test2": {
+        "rows": 230400,
+        "attack_rows": 8403,
+        "residual_roc_auc": 0.8084,
+        "residual_pr_auc": 0.4641,
+        "conflict_roc_auc": 0.6686,
+        "combined_risk_roc_auc": 0.8082,
+        "combined_risk_pr_auc": 0.4654,
+        "benign_p99_residual": 1.9338,
+        "benign_p99_conflict": 0.2116,
+        "invariant_i5_f1": 0.5631,
+        "invariant_i5_precision": 0.7638,
+        "invariant_i5_recall": 0.4459,
+        "invariant_i5_fpr": 0.0052,
+        "best_f1": 0.5687,
+        "best_thr_risk": 0.8644,
+        "best_f1_fpr": 0.0062,
+        "episodes_total": 38,
+        "episodes_detected_i5": 23,
+        "episodes_detected_best": 26,
+        "episode_recall_i5": 0.6053
+      },
+      "haiend_pooled_test1_test2": {
+        "rows": 284400,
+        "attack_rows": 11384,
+        "residual_roc_auc": 0.8338,
+        "residual_pr_auc": 0.5093,
+        "conflict_roc_auc": 0.6738,
+        "combined_risk_roc_auc": 0.8342,
+        "combined_risk_pr_auc": 0.5122,
+        "benign_p99_residual": 1.9357,
+        "benign_p99_conflict": 0.2116,
+        "invariant_i5_f1": 0.5885,
+        "invariant_i5_precision": 0.7932,
+        "invariant_i5_recall": 0.4678,
+        "invariant_i5_fpr": 0.0051,
+        "best_f1": 0.6049,
+        "best_thr_risk": 0.8627,
+        "best_f1_fpr": 0.0061,
+        "episodes_total": 52,
+        "episodes_detected_i5": 36,
+        "episodes_detected_best": 39,
+        "episode_recall_i5": 0.6923
+      }
+    }
+  },
+  "lemay_modbus_and_external_ot": {
+    "capture_flow_summary": {
+      "benign_poll": {
+        "flows": 6527,
+        "attack_flows": 0,
+        "benign_flows": 6527
+      },
+      "benign_3rtu": {
+        "flows": 32871,
+        "attack_flows": 0,
+        "benign_flows": 32871
+      },
+      "benign_6rtu": {
+        "flows": 13919,
+        "attack_flows": 0,
+        "benign_flows": 13919
+      },
+      "benign_12rtu": {
+        "flows": 26686,
+        "attack_flows": 0,
+        "benign_flows": 26686
+      },
+      "benign_run8": {
+        "flows": 7244,
+        "attack_flows": 0,
+        "benign_flows": 7244
+      },
+      "benign_run11": {
+        "flows": 7380,
+        "attack_flows": 0,
+        "benign_flows": 7380
+      },
+      "atk_characterization": {
+        "flows": 629,
+        "attack_flows": 6,
+        "benign_flows": 623
+      },
+      "atk_cnc_upload": {
+        "flows": 150,
+        "attack_flows": 5,
+        "benign_flows": 145
+      },
+      "atk_exploit_ms08": {
+        "flows": 86,
+        "attack_flows": 11,
+        "benign_flows": 75
+      },
+      "atk_moving_files": {
+        "flows": 371,
+        "attack_flows": 9,
+        "benign_flows": 362
+      },
+      "atk_fake_command": {
+        "flows": 1246,
+        "attack_flows": 1,
+        "benign_flows": 1245
+      }
+    },
+    "zero_shot_unsupervised_modbus": {
+      "train_benign_flows": 87247,
+      "eval_total_flows": 9862,
+      "eval_attack_flows": 32,
+      "ae_roc_auc": 0.9973,
+      "ae_pr_auc": 0.5883,
+      "stat_roc_auc": 0.9469,
+      "attack_recall": 0.9688,
+      "benign_fpr_all_eval": 0.0168,
+      "heldout_run11_benign_fpr": 0.0081,
+      "per_capture": {
+        "benign_run11": {
+          "total_flows": 7380,
+          "attack_flows": 0,
+          "attack_recall": null,
+          "benign_fpr": 0.0081,
+          "capture_flagged": true
+        },
+        "atk_characterization": {
+          "total_flows": 629,
+          "attack_flows": 6,
+          "attack_recall": 1.0,
+          "benign_fpr": 0.0353,
+          "capture_flagged": true
+        },
+        "atk_cnc_upload": {
+          "total_flows": 150,
+          "attack_flows": 5,
+          "attack_recall": 1.0,
+          "benign_fpr": 0.131,
+          "capture_flagged": true
+        },
+        "atk_exploit_ms08": {
+          "total_flows": 86,
+          "attack_flows": 11,
+          "attack_recall": 1.0,
+          "benign_fpr": 0.2667,
+          "capture_flagged": true
+        },
+        "atk_moving_files": {
+          "total_flows": 371,
+          "attack_flows": 9,
+          "attack_recall": 0.8889,
+          "benign_fpr": 0.0497,
+          "capture_flagged": true
+        },
+        "atk_fake_command": {
+          "total_flows": 1246,
+          "attack_flows": 1,
+          "attack_recall": 1.0,
+          "benign_fpr": 0.0209,
+          "capture_flagged": true
+        }
+      }
+    },
+    "leave_one_attack_capture_out": {
+      "atk_characterization": {
+        "held_attack_flows": 6,
+        "attack_recall_clf_or_ae": 1.0,
+        "clf_attack_prob_mean_on_attack": 0.0138,
+        "held_benign_fpr": 0.0102,
+        "binary_roc_auc": 0.9949
+      },
+      "atk_cnc_upload": {
+        "held_attack_flows": 5,
+        "attack_recall_clf_or_ae": 1.0,
+        "clf_attack_prob_mean_on_attack": 0.5539,
+        "held_benign_fpr": 0.0105,
+        "binary_roc_auc": 0.9948
+      },
+      "atk_exploit_ms08": {
+        "held_attack_flows": 11,
+        "attack_recall_clf_or_ae": 1.0,
+        "clf_attack_prob_mean_on_attack": 0.1329,
+        "held_benign_fpr": 0.0107,
+        "binary_roc_auc": 0.9946
+      },
+      "atk_moving_files": {
+        "held_attack_flows": 9,
+        "attack_recall_clf_or_ae": 0.8889,
+        "clf_attack_prob_mean_on_attack": 0.2268,
+        "held_benign_fpr": 0.0101,
+        "binary_roc_auc": 0.9924
+      },
+      "atk_fake_command": {
+        "held_attack_flows": 1,
+        "attack_recall_clf_or_ae": 1.0,
+        "clf_attack_prob_mean_on_attack": 0.0001,
+        "held_benign_fpr": 0.01,
+        "binary_roc_auc": 0.995
+      }
+    },
+    "external_clean_ot_protocols": {
+      "S7": {
+        "flows": 10,
+        "ot_port_detected_frac": 1.0
+      },
+      "DNP3": {
+        "flows": 6,
+        "ot_port_detected_frac": 0.8333
+      },
+      "Modbus": {
+        "flows": 2,
+        "ot_port_detected_frac": 1.0
+      }
+    }
+  },
+  "unified_multidomain_model": {
+    "train_total_flows": 160139,
+    "classes": [
+      "Actuator_Tampering",
+      "Benign",
+      "Bot",
+      "DDoS",
+      "DoS",
+      "Infiltration",
+      "PortScan",
+      "Query_Rate_Flood",
+      "Sensor_Drift",
+      "Setpoint_Manipulation"
+    ],
+    "thresholds": {
+      "stat": 15.3118,
+      "clf_conf": 0.6,
+      "clf_temp": 0.5365,
+      "ae": 1.6164
+    },
+    "domain_evaluations": {
+      "S7_1500_Level_Control_HeldOut": {
+        "samples": 932,
+        "attack_samples": 516,
+        "multiclass_accuracy": 0.9506,
+        "multiclass_macro_f1": 0.9223,
+        "binary_roc_auc": 0.9872,
+        "binary_pr_auc": 0.9845,
+        "routed_binary_precision": 0.8963,
+        "routed_binary_recall": 0.9884,
+        "routed_binary_f1": 0.9401,
+        "routed_benign_fpr": 0.1418
+      },
+      "Lemay_Modbus_SCADA_HeldOut": {
+        "samples": 9147,
+        "attack_samples": 15,
+        "multiclass_accuracy": 0.9979,
+        "multiclass_macro_f1": 0.2497,
+        "binary_roc_auc": 0.9934,
+        "binary_pr_auc": 0.1445,
+        "routed_binary_precision": 0.0217,
+        "routed_binary_recall": 0.1333,
+        "routed_binary_f1": 0.0374,
+        "routed_benign_fpr": 0.0099
+      },
+      "IT_IoT_UnifiedV4_HeldOut": {
+        "samples": 7459,
+        "attack_samples": 6104,
+        "multiclass_accuracy": 0.6136,
+        "multiclass_macro_f1": 0.5034,
+        "binary_roc_auc": 0.8255,
+        "binary_pr_auc": 0.9437,
+        "routed_binary_precision": 0.9282,
+        "routed_binary_recall": 0.8031,
+        "routed_binary_f1": 0.8611,
+        "routed_benign_fpr": 0.2797
+      }
+    },
+    "external_clean_ot_fpr": {
+      "External_Clean_S7": {
+        "flows": 3,
+        "routed_fpr": 1.0,
+        "clf_fpr": 0.3333,
+        "ae_fpr": 0.0
+      },
+      "External_Clean_DNP3": {
+        "flows": 2,
+        "routed_fpr": 0.5,
+        "clf_fpr": 0.0,
+        "ae_fpr": 0.0
+      },
+      "External_Clean_Modbus": {
+        "flows": 2,
+        "routed_fpr": 1.0,
+        "clf_fpr": 0.0,
+        "ae_fpr": 1.0
+      }
+    },
+    "bundle_valid": true,
+    "bundle_errors": []
+  }
+}

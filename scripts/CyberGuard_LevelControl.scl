@@ -1,0 +1,132 @@
+DATA_BLOCK "DB_LevelCtrl"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      System_Running : Bool;       // Plant run state
+      Override_Setpoint : Bool;    // Allow Python to inject Setpoint while PI stays active
+      Override_Valves : Bool;      // Allow Python to override Fill/Discharge valve commands
+      Setpoint_V : Real;           // Setpoint (0.0 - 10.0 V)
+      Level_V : Real;              // Tank level sensor (0.0 - 10.0 V)
+      Flow_V : Real;               // Flow sensor (0.0 - 10.0 V)
+      Level_Bias : Real;           // Bias for level sensor drift injection
+      Flow_Bias : Real;            // Bias for flow sensor drift injection
+      Fill_Valve_Cmd : Real;       // Fill valve command (0.0 - 10.0 V)
+      Discharge_Valve_Cmd : Real;  // Discharge valve command (0.0 - 10.0 V)
+      Kp : Real;                   // Proportional gain
+      Ki : Real;                   // Integral gain
+      Integral_Term : Real;        // Integral accumulator
+      Error : Real;                // Control error (Setpoint - Level)
+      Setpoint_cm : DInt;          // Digital display SP (0 - 300 cm)
+      Level_cm : DInt;             // Digital display PV (0 - 300 cm)
+   END_VAR
+BEGIN
+   System_Running := FALSE;
+   Override_Setpoint := FALSE;
+   Override_Valves := FALSE;
+   Level_Bias := 0.0;
+   Flow_Bias := 0.0;
+   Discharge_Valve_Cmd := 2.5;
+   Kp := 3.0;
+   Ki := 0.35;
+END_DATA_BLOCK
+
+FUNCTION_BLOCK "FB_LevelCtrl"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      LoopTimer {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      Tick_100ms : Bool;
+      Output_Raw : Real;
+   END_VAR
+BEGIN
+   // 1. Start / Stop latching (Stop button in Factory I/O is Normally Closed)
+   IF NOT %I0.2 THEN
+      "DB_LevelCtrl".System_Running := FALSE;
+   ELSIF %I0.0 THEN
+      "DB_LevelCtrl".System_Running := TRUE;
+   END_IF;
+
+   // Reset button clears integral state and all Phase-2 fault overrides
+   IF %I0.1 THEN
+      "DB_LevelCtrl".Integral_Term := 0.0;
+      "DB_LevelCtrl".Override_Setpoint := FALSE;
+      "DB_LevelCtrl".Override_Valves := FALSE;
+      "DB_LevelCtrl".Level_Bias := 0.0;
+      "DB_LevelCtrl".Flow_Bias := 0.0;
+   END_IF;
+
+   // 2. Read Factory I/O analog sensors (DWORD IEEE-754 float) + optional bias
+   "DB_LevelCtrl".Level_V := DWORD_TO_REAL(%ID100) + "DB_LevelCtrl".Level_Bias;
+   "DB_LevelCtrl".Flow_V := DWORD_TO_REAL(%ID104) + "DB_LevelCtrl".Flow_Bias;
+   IF NOT "DB_LevelCtrl".Override_Setpoint THEN
+      "DB_LevelCtrl".Setpoint_V := DWORD_TO_REAL(%ID108);
+   END_IF;
+
+   // 3. 100 ms PI loop timer
+   #LoopTimer(IN := NOT #Tick_100ms,
+              PT := T#100ms,
+              Q => #Tick_100ms);
+
+   IF "DB_LevelCtrl".System_Running THEN
+      IF NOT "DB_LevelCtrl".Override_Valves THEN
+         IF #Tick_100ms THEN
+            "DB_LevelCtrl".Error := "DB_LevelCtrl".Setpoint_V - "DB_LevelCtrl".Level_V;
+
+            "DB_LevelCtrl".Integral_Term := "DB_LevelCtrl".Integral_Term + ("DB_LevelCtrl".Ki * "DB_LevelCtrl".Error * 0.1);
+            IF "DB_LevelCtrl".Integral_Term > 10.0 THEN
+               "DB_LevelCtrl".Integral_Term := 10.0;
+            ELSIF "DB_LevelCtrl".Integral_Term < 0.0 THEN
+               "DB_LevelCtrl".Integral_Term := 0.0;
+            END_IF;
+
+            #Output_Raw := ("DB_LevelCtrl".Kp * "DB_LevelCtrl".Error) + "DB_LevelCtrl".Integral_Term;
+            IF #Output_Raw > 10.0 THEN
+               "DB_LevelCtrl".Fill_Valve_Cmd := 10.0;
+            ELSIF #Output_Raw < 0.0 THEN
+               "DB_LevelCtrl".Fill_Valve_Cmd := 0.0;
+            ELSE
+               "DB_LevelCtrl".Fill_Valve_Cmd := #Output_Raw;
+            END_IF;
+         END_IF;
+      END_IF;
+   ELSE
+      "DB_LevelCtrl".Fill_Valve_Cmd := 0.0;
+      "DB_LevelCtrl".Integral_Term := 0.0;
+   END_IF;
+
+   // 4. Panel indicator lights
+   %Q0.0 := "DB_LevelCtrl".System_Running;
+   %Q0.1 := %I0.1;
+   %Q0.2 := NOT "DB_LevelCtrl".System_Running;
+
+   // 5. Write valve commands to Factory I/O (DWORD IEEE-754 float)
+   %QD100 := REAL_TO_DWORD("DB_LevelCtrl".Fill_Valve_Cmd);
+   IF "DB_LevelCtrl".System_Running THEN
+      %QD104 := REAL_TO_DWORD("DB_LevelCtrl".Discharge_Valve_Cmd);
+   ELSE
+      %QD104 := REAL_TO_DWORD(0.0);
+   END_IF;
+
+   // 6. Update panel digital displays (0..10 V -> 0..300 cm)
+   "DB_LevelCtrl".Setpoint_cm := REAL_TO_DINT("DB_LevelCtrl".Setpoint_V * 30.0);
+   "DB_LevelCtrl".Level_cm := REAL_TO_DINT("DB_LevelCtrl".Level_V * 30.0);
+   %QD108 := DINT_TO_DWORD("DB_LevelCtrl".Setpoint_cm);
+   %QD112 := DINT_TO_DWORD("DB_LevelCtrl".Level_cm);
+END_FUNCTION_BLOCK
+
+DATA_BLOCK "FB_LevelCtrl_DB"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_LevelCtrl"
+BEGIN
+END_DATA_BLOCK
+
+ORGANIZATION_BLOCK "Main"
+TITLE = "Main Program Sweep (Cycle)"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+BEGIN
+   "FB_LevelCtrl_DB"();
+END_ORGANIZATION_BLOCK

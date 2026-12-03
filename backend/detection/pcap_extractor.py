@@ -566,3 +566,69 @@ def export_pcap_to_npz(
     if sidecar_jsonl is not None:
         write_fingerprint_sidecar(X, y, sidecar_jsonl)
     return stats
+
+
+def align_flows_with_telemetry(
+    X: np.ndarray,
+    flow_dicts: list[dict],
+    telemetry_timestamps: np.ndarray,
+    telemetry_values: np.ndarray,
+    physical_twin,
+    *,
+    telemetry_labels: list[str] | np.ndarray | None = None,
+    pad_sec: float = 0.15,
+) -> tuple[np.ndarray, list[str]]:
+    """Fuse synchronized physical-twin residual/conflict features into v4 PCAP flow rows."""
+    if len(X) != len(flow_dicts):
+        raise ValueError("X and flow_dicts must have identical lengths")
+    if X.ndim != 2 or X.shape[1] != len(FEATURE_NAMES_V4):
+        raise ValueError(f"Expected 46-feature v4 matrix, got shape {X.shape}")
+
+    ts_tel = np.asarray(telemetry_timestamps, dtype=np.float64)
+    if len(ts_tel) == 0:
+        raise ValueError("telemetry_timestamps must not be empty")
+    order = np.argsort(ts_tel, kind="mergesort")
+    ts_sorted = ts_tel[order]
+    vals_sorted = np.asarray(telemetry_values, dtype=np.float64)[order]
+    labels_sorted = (
+        [str(telemetry_labels[i]) for i in order]
+        if telemetry_labels is not None
+        else ["Benign"] * len(ts_sorted)
+    )
+
+    res_seq, conf_seq = physical_twin.score_sequence(vals_sorted)
+    idx_res = FEATURE_NAMES_V4.index("physical_residual_score")
+    idx_conf = FEATURE_NAMES_V4.index("actuation_safety_conflict")
+
+    X_fused = np.array(X, dtype=np.float32, copy=True)
+    flow_labels: list[str] = []
+
+    for row_i, fd in enumerate(flow_dicts):
+        t0 = float(fd.get("start_time", 0.0)) - pad_sec
+        t1 = float(fd.get("last_time", t0)) + pad_sec
+        lo = int(np.searchsorted(ts_sorted, t0, side="left"))
+        hi = int(np.searchsorted(ts_sorted, t1, side="right"))
+        if hi <= lo:
+            nearest = int(np.clip(lo, 0, len(ts_sorted) - 1))
+            if nearest > 0 and abs(ts_sorted[nearest - 1] - (t0 + pad_sec)) < abs(ts_sorted[nearest] - (t0 + pad_sec)):
+                nearest -= 1
+            lo, hi = nearest, nearest + 1
+
+        res_win = res_seq[lo:hi]
+        conf_win = conf_seq[lo:hi]
+        X_fused[row_i, idx_res] = float(np.percentile(res_win, 90))
+        X_fused[row_i, idx_conf] = float(np.percentile(conf_win, 90))
+        fd["physical_residual_score"] = float(X_fused[row_i, idx_res])
+        fd["actuation_safety_conflict"] = float(X_fused[row_i, idx_conf])
+
+        win_labels = labels_sorted[lo:hi]
+        anom_labels = [lbl for lbl in win_labels if lbl not in ("Benign", "Recovery")]
+        if anom_labels:
+            chosen = collections.Counter(anom_labels).most_common(1)[0][0]
+        elif "Recovery" in win_labels:
+            chosen = "Recovery"
+        else:
+            chosen = "Benign"
+        flow_labels.append(chosen)
+
+    return X_fused, flow_labels

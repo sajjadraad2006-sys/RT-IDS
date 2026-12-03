@@ -1,0 +1,165 @@
+{
+  "artifacts": {
+    "autoencoder.pt": {
+      "bytes": 127839,
+      "sha256": "ba99ff9ace87d2edf686fcccfb76fbd3181d8ba5e89cdd37b325fdea26dd1569"
+    },
+    "classifier.pkl": {
+      "bytes": 7936044,
+      "sha256": "3fcf364a158712616ea20f284acb9d91cb86f13b2b6baa77fc84992eed6788eb"
+    },
+    "normalizer.pkl": {
+      "bytes": 2215,
+      "sha256": "e4b1b5c88ef24c958f86459e1fe2dd98839d5f58e844a8a603fced9104fb576b"
+    },
+    "statistical.pkl": {
+      "bytes": 1072,
+      "sha256": "273fdac11eb29a0caa90cba8d20bbbd787677e5989545392afba6b448546650d"
+    }
+  },
+  "autoencoder": {
+    "architecture": "hybrid_res_ae",
+    "hidden_dims": [
+      64,
+      32,
+      8
+    ],
+    "k": 3.0,
+    "n_latent_clusters": 8,
+    "quantile": 99.0,
+    "threshold": 1.6163519620895386,
+    "threshold_status": "calibrated_disjoint_validation_p99"
+  },
+  "candidate_status": "shadow_only_not_promoted",
+  "classes": [
+    "Actuator_Tampering",
+    "Benign",
+    "Bot",
+    "DDoS",
+    "DoS",
+    "Infiltration",
+    "PortScan",
+    "Query_Rate_Flood",
+    "Sensor_Drift",
+    "Setpoint_Manipulation"
+  ],
+  "classifier": {
+    "abstention_threshold": 0.6
+  },
+  "code_revision": "b9a1cbecaffaf443",
+  "coverage_contract": {
+    "evaluated_labels": [
+      "Actuator_Tampering",
+      "Benign",
+      "Bot",
+      "DDoS",
+      "DoS",
+      "Infiltration",
+      "PortScan",
+      "Query_Rate_Flood",
+      "Sensor_Drift",
+      "Setpoint_Manipulation"
+    ],
+    "ood_only_labels": [],
+    "schema_version": "cyberguard-coverage-contract-v1",
+    "telemetry_profile": "universal-ics-it-iot-v4",
+    "trained_supported_labels": [
+      "Actuator_Tampering",
+      "Benign",
+      "Bot",
+      "DDoS",
+      "DoS",
+      "Infiltration",
+      "PortScan",
+      "Query_Rate_Flood",
+      "Sensor_Drift",
+      "Setpoint_Manipulation"
+    ],
+    "unsupported_labels": []
+  },
+  "dataset_hashes": {
+    "universal_cal_v4": "a3105a5c5320d0eec44f92e50a69e121da8c9553a390807a260c004f82e5f4b1",
+    "universal_train_v4": "505c6c7a009a7d40fdce9a2790bb7d6ab0ac02413298aef61a654b4bd7464c03"
+  },
+  "evaluation_only": true,
+  "feature_schema_hash": "0a92d811db2df22dac419249f783bc8464c652b8f1cb5205dd98b4ee33ec8b3d",
+  "feature_schema_version": "cyberguard-cps-features-v4",
+  "metrics": {
+    "domains": {
+      "IT_IoT_UnifiedV4_HeldOut": {
+        "attack_samples": 6104,
+        "binary_pr_auc": 0.9437,
+        "binary_roc_auc": 0.8255,
+        "multiclass_accuracy": 0.6136,
+        "multiclass_macro_f1": 0.5034,
+        "routed_benign_fpr": 0.2797,
+        "routed_binary_f1": 0.8611,
+        "routed_binary_precision": 0.9282,
+        "routed_binary_recall": 0.8031,
+        "samples": 7459
+      },
+      "Lemay_Modbus_SCADA_HeldOut": {
+        "attack_samples": 15,
+        "binary_pr_auc": 0.1445,
+        "binary_roc_auc": 0.9934,
+        "multiclass_accuracy": 0.9979,
+        "multiclass_macro_f1": 0.2497,
+        "routed_benign_fpr": 0.0099,
+        "routed_binary_f1": 0.0374,
+        "routed_binary_precision": 0.0217,
+        "routed_binary_recall": 0.1333,
+        "samples": 9147
+      },
+      "S7_1500_Level_Control_HeldOut": {
+        "attack_samples": 516,
+        "binary_pr_auc": 0.9845,
+        "binary_roc_auc": 0.9872,
+        "multiclass_accuracy": 0.9506,
+        "multiclass_macro_f1": 0.9223,
+        "routed_benign_fpr": 0.1418,
+        "routed_binary_f1": 0.9401,
+        "routed_binary_precision": 0.8963,
+        "routed_binary_recall": 0.9884,
+        "samples": 932
+      }
+    },
+    "external_clean_ot_fpr": {
+      "External_Clean_DNP3": {
+        "ae_fpr": 0.0,
+        "clf_fpr": 0.0,
+        "flows": 2,
+        "routed_fpr": 0.5
+      },
+      "External_Clean_Modbus": {
+        "ae_fpr": 1.0,
+        "clf_fpr": 0.0,
+        "flows": 2,
+        "routed_fpr": 1.0
+      },
+      "External_Clean_S7": {
+        "ae_fpr": 0.0,
+        "clf_fpr": 0.3333,
+        "flows": 3,
+        "routed_fpr": 1.0
+      }
+    },
+    "feature_schema_version": "cyberguard-cps-features-v4",
+    "n_features": 46,
+    "schema_version": "cyberguard-universal-ics-metrics-v4"
+  },
+  "pipeline_version": "cyberguard-pipeline-v2",
+  "production_approved": false,
+  "reproducibility": {},
+  "routing_calibration": {
+    "autoencoder_error_threshold": 1.6163519620895386,
+    "calibration_dataset_hashes": {
+      "universal_cal_v4": "a3105a5c5320d0eec44f92e50a69e121da8c9553a390807a260c004f82e5f4b1",
+      "universal_train_v4": "505c6c7a009a7d40fdce9a2790bb7d6ab0ac02413298aef61a654b4bd7464c03"
+    },
+    "calibration_source": "capture-disjoint multi-domain calibration partition",
+    "known_attack_confidence_threshold": 0.6,
+    "statistical_anomaly_threshold": 15.311784453218486
+  },
+  "routing_schema_version": "cyberguard-routing-v2",
+  "schema_version": "cyberguard-artifacts-v1"
+}

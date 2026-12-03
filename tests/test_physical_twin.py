@@ -46,3 +46,55 @@ def test_physical_twin_detects_dynamics_and_valve_conflict(tmp_path):
     blocked = verifier.verify_and_sign("drop_port", "502", severity="critical", confidence=0.99, parameters=params)
     assert blocked.admitted is False
     assert InvariantType.I5_PHYSICAL_SAFETY in blocked.violated_invariants
+
+
+def test_physical_twin_cross_plant_scaling_high_dim_and_soft_conflict(tmp_path):
+    """High-dimensional (D=20) plant stays calibrated near p99=2.0 and grades conflict softly."""
+    rng = np.random.default_rng(17)
+    n = 600
+    t = np.linspace(0, 40, n)
+    # 3 valves (*D/*Z = 6 cols) + 14 coupled plant sensors = 20 channels (boiler/turbine-like)
+    cols = []
+    cols_data = []
+    for k in range(3):
+        cmd = 45.0 + 15.0 * np.sin(t + k * 0.7)
+        pos = cmd + rng.normal(0, 0.25, size=n)
+        cols.extend([f"P1_FCV0{k+1}D", f"P1_FCV0{k+1}Z"])
+        cols_data.extend([cmd, pos])
+    base_state = 200.0 + 30.0 * np.cos(t)
+    for j in range(14):
+        cols.append(f"P1_SENS{j+1:02d}")
+        cols_data.append((j + 1) * 0.4 * base_state + rng.normal(0, 0.3, size=n))
+    X_train = np.column_stack(cols_data)
+
+    twin = PhysicalTwinMonitor(alpha=10.0, loo_alpha=100.0, envelope_margin_frac=0.10).fit(
+        X_train, feature_names=cols
+    )
+    res_ben, conf_ben = twin.score_sequence(X_train)
+    assert 0.5 <= float(np.percentile(res_ben[2:], 99.0)) <= 2.35
+    assert float(np.percentile(conf_ben, 99.0)) < 0.05
+
+    # 1. Mild single-channel excursion (e.g. setpoint ramp slightly beyond envelope) -> graded, < 0.55
+    X_mild = X_train[:40].copy()
+    span_ch = float(X_train[:, 6].max() - X_train[:, 6].min())
+    X_mild[20:, 6] = float(X_train[:, 6].max()) + 0.16 * span_ch
+    res_mild, conf_mild = twin.score_sequence(X_mild)
+    assert float(res_mild[20:].max()) >= 2.5
+    assert 0.05 < float(conf_mild[20:].max()) < 0.55
+
+    # 2. Single valve command-vs-position tampering in 20-channel plant -> no D dilution!
+    X_valve = X_train[:40].copy()
+    X_valve[20:, 0] = 95.0
+    X_valve[20:, 1] = 10.0
+    res_valve, conf_valve = twin.score_sequence(X_valve)
+    assert float(res_valve[20:].max()) >= 2.5
+    assert float(conf_valve[20:].max()) >= 0.5
+    assert float(conf_valve[20:].mean()) > float(conf_mild[20:].mean())
+
+    # Round-trip save/load fidelity
+    pkl = tmp_path / "twin20.pkl"
+    twin.save(pkl)
+    twin_loaded = PhysicalTwinMonitor().load(pkl)
+    r_l, c_l = twin_loaded.score_sequence(X_valve)
+    np.testing.assert_allclose(r_l, res_valve)
+    np.testing.assert_allclose(c_l, conf_valve)
