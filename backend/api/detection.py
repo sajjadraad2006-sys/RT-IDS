@@ -819,10 +819,14 @@ def start_live_capture(request: Request, port_filter: int | None = None) -> dict
     if user.role not in (Role.ADMIN, Role.ANALYST):
         raise HTTPException(403, "Permission denied: starting live capture requires ADMIN or ANALYST privileges")
 
+    from ..detection.bundles import resolve_active_bundle_dir
+    from ..detection.live_plc_bridge import default_live_plc_bridge
     from ..detection.live_sniffer import default_live_sniffer
     from ..detection.live_worker import default_live_worker
 
-    # Wire flushed flows to the bounded pipeline worker queue
+    # Wire flushed flows and live PLC telemetry to the bounded pipeline worker queue
+    default_live_plc_bridge.start(bundle_dir_getter=resolve_active_bundle_dir)
+    default_live_sniffer.physical_score_provider = default_live_plc_bridge.get_scores
     default_live_sniffer.on_flow_flushed = default_live_worker.enqueue_flow
     default_live_worker.set_pipeline_getter(_get_pipeline)
     default_live_worker.start()
@@ -830,6 +834,7 @@ def start_live_capture(request: Request, port_filter: int | None = None) -> dict
     success = default_live_sniffer.start_capture(port_filter=port_filter)
     status = default_live_sniffer.get_status()
     status["worker"] = default_live_worker.get_status()
+    status["plc_twin"] = default_live_plc_bridge.get_status()
     return {"success": success, "status": status}
 
 
@@ -841,24 +846,30 @@ def stop_live_capture(request: Request) -> dict:
     if user.role not in (Role.ADMIN, Role.ANALYST):
         raise HTTPException(403, "Permission denied: stopping live capture requires ADMIN or ANALYST privileges")
 
+    from ..detection.live_plc_bridge import default_live_plc_bridge
     from ..detection.live_sniffer import default_live_sniffer
     from ..detection.live_worker import default_live_worker
 
     default_live_sniffer.stop_capture()
+    default_live_sniffer.physical_score_provider = None
+    default_live_plc_bridge.stop()
     default_live_worker.stop(drain=True)
     status = default_live_sniffer.get_status()
     status["worker"] = default_live_worker.get_status()
+    status["plc_twin"] = default_live_plc_bridge.get_status()
     return {"success": True, "status": status}
 
 
 @router.get("/live/status")
 def get_live_capture_status() -> dict:
     """Retrieve runtime telemetry from the live packet sniffer and pipeline worker."""
+    from ..detection.live_plc_bridge import default_live_plc_bridge
     from ..detection.live_sniffer import default_live_sniffer
     from ..detection.live_worker import default_live_worker
 
     status = default_live_sniffer.get_status()
     status["worker"] = default_live_worker.get_status()
+    status["plc_twin"] = default_live_plc_bridge.get_status()
     return status
 
 

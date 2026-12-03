@@ -31,10 +31,14 @@ if "%CG_HOST%"=="" set "CG_HOST=127.0.0.1"
 if "%CG_PORT%"=="" set "CG_PORT=8000"
 set "CG_ENV=development"
 if "%CG_ACTIVE_BUNDLE%"=="" (
-    if exist "%~dp0data\models\candidates\candidate-unified-cps-v4\artifacts.json" (
+    if exist "%~dp0data\models\candidates\candidate-ics-level-control-v4-v2\artifacts.json" (
+        set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-ics-level-control-v4-v2"
+    ) else if exist "%~dp0data\models\candidates\candidate-unified-cps-v4\artifacts.json" (
         set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-unified-cps-v4"
     )
 )
+if "%CG_SNIFFER_IFACE%"=="" set "CG_SNIFFER_IFACE=auto"
+if "%CG_SNIFFER_HOST%"=="" set "CG_SNIFFER_HOST=192.168.10.100"
 REM Keep live background raw sniffer OFF by default to prevent flooding SQLite with host internet traffic.
 REM Pass --live (or start Sniffer manually in Live Ops UI) when running factory/lab captures.
 if "%CG_AUTOSTART_LIVE_WORKER%"=="" (
@@ -55,6 +59,8 @@ if not exist "%~dp0data\mitre" mkdir "%~dp0data\mitre"
 
 echo ============================================================
 echo   CyberGuard RT-IDS - CPS Security Operations Console
+echo   Active Bundle: %CG_ACTIVE_BUNDLE%
+if defined CG_SNIFFER_IFACE echo   PLC Sniffer Iface: %CG_SNIFFER_IFACE% (%CG_SNIFFER_HOST%)
 if "%CG_AUTOSTART_LIVE_WORKER%"=="true" (
 echo   Sniffer Mode: Auto-Sniff Enabled ^(Administrator --live^)
 ) else (

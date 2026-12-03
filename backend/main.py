@@ -31,6 +31,8 @@ async def _lifespan(app: FastAPI):
     if os.getenv("CG_EAGER_LOAD_PIPELINE", "false").lower() in ("true", "1", "yes"):
         detection.eager_load_pipeline()
 
+    from .detection.bundles import resolve_active_bundle_dir
+    from .detection.live_plc_bridge import default_live_plc_bridge
     from .detection.live_worker import default_live_worker
     from .detection.live_sniffer import default_live_sniffer
 
@@ -38,6 +40,8 @@ async def _lifespan(app: FastAPI):
     default_live_worker.set_pipeline_getter(detection._get_pipeline)
 
     if os.getenv("CG_AUTOSTART_LIVE_WORKER", "false").lower() in ("true", "1", "yes"):
+        default_live_plc_bridge.start(bundle_dir_getter=resolve_active_bundle_dir)
+        default_live_sniffer.physical_score_provider = default_live_plc_bridge.get_scores
         default_live_worker.start()
         capture_ok = default_live_sniffer.start_capture()
         if not capture_ok:
@@ -65,6 +69,8 @@ async def _lifespan(app: FastAPI):
 
     default_router.stop_ttl_reaper()
     default_live_sniffer.stop_capture()
+    default_live_sniffer.physical_score_provider = None
+    default_live_plc_bridge.stop()
     if default_live_worker.get_status()["is_running"]:
         default_live_worker.stop(drain=True)
     else:

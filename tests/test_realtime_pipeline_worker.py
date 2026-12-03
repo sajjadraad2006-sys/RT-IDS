@@ -297,3 +297,128 @@ def test_lifespan_startup_and_graceful_drain():
 
     asyncio.run(run_lifespan_cycle())
 
+
+def test_live_plc_twin_bridge_end_to_end_cps_detection(tmp_path):
+    """Verify LivePhysicalTwinBridge -> LiveFlowSniffer -> LiveFlowWorker detects CPS tampering."""
+    from pathlib import Path
+    from backend.detection.autoencoder import AutoencoderDetector
+    from backend.detection.classifier import AttackClassifier
+    from backend.detection.features import FEATURE_NAMES_V4, FEATURE_SCHEMA_V4
+    from backend.detection.integrity import validate_artifact_bundle
+    from backend.detection.live_plc_bridge import LivePhysicalTwinBridge
+    from backend.detection.normalizer import Normalizer
+    from backend.detection.pipeline import DetectionPipeline
+    from backend.detection.statistical import StatisticalFilter
+
+    bundle_dir = Path("data/models/candidates/candidate-ics-level-control-v4-v2")
+    if not (bundle_dir / "artifacts.json").exists():
+        pytest.skip("candidate-ics-level-control-v4-v2 bundle not present")
+
+    meta = validate_artifact_bundle(bundle_dir)
+    norm = Normalizer(feature_names=FEATURE_NAMES_V4).load(bundle_dir / "normalizer.pkl")
+    stat = StatisticalFilter().load(bundle_dir / "statistical.pkl")
+    clf = AttackClassifier(confidence_threshold=meta["classifier"]["abstention_threshold"]).load(
+        bundle_dir / "classifier.pkl"
+    )
+    clf.confidence_threshold = float(meta["classifier"]["abstention_threshold"])
+    ae = AutoencoderDetector(len(FEATURE_NAMES_V4), device="cpu").load(
+        bundle_dir / "autoencoder.pt", len(FEATURE_NAMES_V4)
+    )
+    assert meta.get("feature_schema_version") == FEATURE_SCHEMA_V4
+    pipe = DetectionPipeline(norm, stat, clf, ae, artifact_metadata=meta)
+
+    bridge = LivePhysicalTwinBridge(plc_host="127.0.0.1")
+    assert bridge.load_twin_from_bundle(bundle_dir) is True
+
+    sniffer = LiveFlowSniffer(idle_timeout_sec=15.0)
+    sniffer.physical_score_provider = bridge.get_scores
+    flushed = []
+    sniffer.on_flow_flushed = lambda rec: flushed.append(rec)
+
+    now = time.time()
+    # 1. Benign Factory I/O equilibrium + S7comm Read flow -> must score low residual & zero alerts
+    for step in range(8):
+        bridge.feed_telemetry_row(4.806, 1.733, 2.457, 2.5, 4.806, timestamp=now + step * 0.1)
+    res_ben, conf_ben = bridge.get_scores(now=now + 0.8)
+    assert res_ben < 2.5
+    assert conf_ben < 0.2
+
+    for k in range(3):
+        sniffer.process_packet(
+            src_ip="192.168.10.100",
+            dst_ip="192.168.10.1",
+            src_port=51234,
+            dst_port=102,
+            proto=6,
+            length=85,
+            tcp_flags=0x18 if k < 2 else 0x11,  # FIN on final packet
+            timestamp=now + 0.5 + k * 0.05,
+            ot_func_code=0x04,
+            ot_is_read=True,
+        )
+    sniffer.process_packet(
+        src_ip="192.168.10.1",
+        dst_ip="192.168.10.100",
+        src_port=102,
+        dst_port=51234,
+        proto=6,
+        length=110,
+        tcp_flags=0x11,
+        timestamp=now + 0.7,
+        ot_func_code=0x04,
+        ot_is_read=True,
+    )
+    assert len(flushed) == 1
+    assert flushed[0]["physical_residual_score"] < 2.5
+    worker = LiveFlowWorker(batch_size=1, flush_interval_sec=0.05)
+    worker.set_pipeline_getter(lambda: pipe)
+    ben_alerts = worker._process_batch_with_pipeline(pipe, [flushed[0]])
+    assert ben_alerts == []
+
+    # 2. Tampering telemetry (forced drain against high setpoint) + S7 Write flow -> must alert!
+    flushed.clear()
+    for step in range(8):
+        bridge.feed_telemetry_row(
+            level=6.0 - 0.15 * step,
+            flow=0.0,
+            fill_valve=0.0,
+            discharge_valve=8.5,
+            setpoint=8.0,
+            timestamp=now + 2.0 + step * 0.1,
+            override_valves=True,
+        )
+    res_atk, conf_atk = bridge.get_scores(now=now + 2.8)
+    assert res_atk >= 2.5
+
+    for k in range(4):
+        sniffer.process_packet(
+            src_ip="192.168.10.100",
+            dst_ip="192.168.10.1",
+            src_port=51235,
+            dst_port=102,
+            proto=6,
+            length=100,
+            tcp_flags=0x18 if k < 3 else 0x11,
+            timestamp=now + 2.4 + k * 0.05,
+            ot_func_code=0x05,
+            ot_is_write=True,
+        )
+    sniffer.process_packet(
+        src_ip="192.168.10.1",
+        dst_ip="192.168.10.100",
+        src_port=102,
+        dst_port=51235,
+        proto=6,
+        length=70,
+        tcp_flags=0x11,
+        timestamp=now + 2.65,
+        ot_func_code=0x05,
+        ot_is_write=True,
+    )
+    assert len(flushed) == 1
+    assert flushed[0]["physical_residual_score"] >= 2.5
+    atk_alerts = worker._process_batch_with_pipeline(pipe, [flushed[0]])
+    assert len(atk_alerts) == 1
+    assert atk_alerts[0]["type"] in ("Actuator_Tampering", "Setpoint_Manipulation", "Sensor_Drift")
+
+

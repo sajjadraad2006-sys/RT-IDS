@@ -567,6 +567,27 @@ class LiveFlowSniffer:
 
         # Track 3 (v4): Sliding-window cross-flow, L2 MAC-IP & OT baseline context
         self.context_tracker = FlowContextTracker()
+        self.physical_score_provider: Optional[Callable[[], Tuple[float, float]]] = None
+        self.bound_host: Optional[str] = None
+        self._scapy_sniffer: Any = None
+
+    def _finalize_flow_features(self, flow: FlowRecord, *, is_interim: bool = False) -> Dict[str, Any]:
+        """Extract canonical flow dict and enrich OT flows with live physical-twin risk scores."""
+        feat = flow.to_feature_dict(context_tracker=self.context_tracker)
+        feat["is_interim"] = 1.0 if is_interim else 0.0
+        if is_interim:
+            feat["interim_eval_count"] = float(flow.interim_eval_count)
+        feat["session_id"] = (
+            f"{flow.key[0]}:{flow.key[2]}->{flow.key[1]}:{flow.key[3]}@{flow.start_time}"
+        )
+        if self.physical_score_provider is not None and float(feat.get("is_ics_ot_port", 0.0)) > 0.5:
+            try:
+                res, conf = self.physical_score_provider()
+                feat["physical_residual_score"] = float(res)
+                feat["actuation_safety_conflict"] = float(conf)
+            except Exception as exc:
+                logger.debug("Physical score provider error: %s", exc)
+        return feat
 
     def _register_closed_flow(
         self,
@@ -788,9 +809,7 @@ class LiveFlowSniffer:
                 flow_to_flush = self._active_flows.pop(flow_key, None)
                 if flow_to_flush:
                     self.total_flows_flushed += 1
-                    flushed_features = flow_to_flush.to_feature_dict(context_tracker=self.context_tracker)
-                    flushed_features["is_interim"] = 0.0
-                    flushed_features["session_id"] = f"{flow_to_flush.key[0]}:{flow_to_flush.key[2]}->{flow_to_flush.key[1]}:{flow_to_flush.key[3]}@{flow_to_flush.start_time}"
+                    flushed_features = self._finalize_flow_features(flow_to_flush, is_interim=False)
                     self._register_closed_flow(fwd_key, rev_key, now)
             else:
                 # Phase 4: Early-stage flow anomaly classification & micro-windows
@@ -804,10 +823,7 @@ class LiveFlowSniffer:
                     flow.interim_eval_count += 1
                     flow.last_interim_eval_time = now
                     self.total_interim_evals += 1
-                    interim_features = flow.to_feature_dict(context_tracker=self.context_tracker)
-                    interim_features["is_interim"] = 1.0
-                    interim_features["interim_eval_count"] = float(flow.interim_eval_count)
-                    interim_features["session_id"] = f"{flow.key[0]}:{flow.key[2]}->{flow.key[1]}:{flow.key[3]}@{flow.start_time}"
+                    interim_features = self._finalize_flow_features(flow, is_interim=True)
 
         # Dispatch outside the lock to prevent stalling packet ingestion
         to_dispatch = []
@@ -830,9 +846,7 @@ class LiveFlowSniffer:
             if not flow:
                 return None
             self.total_flows_flushed += 1
-            features = flow.to_feature_dict(context_tracker=self.context_tracker)
-            features["is_interim"] = 0.0
-            features["session_id"] = f"{flow.key[0]}:{flow.key[2]}->{flow.key[1]}:{flow.key[3]}@{flow.start_time}"
+            features = self._finalize_flow_features(flow, is_interim=False)
             self._register_closed_flow(key, rev_key, time.time())
 
         if self.on_flow_flushed:
@@ -858,9 +872,7 @@ class LiveFlowSniffer:
                 flow = self._active_flows.pop(key, None)
                 if flow:
                     self.total_flows_flushed += 1
-                    feat = flow.to_feature_dict(context_tracker=self.context_tracker)
-                    feat["is_interim"] = 0.0
-                    feat["session_id"] = f"{flow.key[0]}:{flow.key[2]}->{flow.key[1]}:{flow.key[3]}@{flow.start_time}"
+                    feat = self._finalize_flow_features(flow, is_interim=False)
                     to_dispatch.append(feat)
                     self._register_closed_flow(key, rev_key, cur_time)
 
@@ -880,22 +892,85 @@ class LiveFlowSniffer:
             return True
 
         self._running = True
+        scapy_iface = os.getenv("CG_SNIFFER_IFACE", "").strip()
+        if scapy_iface and (host in ("0.0.0.0", "")):
+            try:
+                import scapy.all as scapy  # type: ignore[import-untyped]
+
+                if scapy_iface.lower() == "auto" and platform.system().lower() == "windows":
+                    resolved = ""
+                    try:
+                        from scapy.arch.windows import get_windows_if_list  # type: ignore[import-untyped]
+                        for info in get_windows_if_list():
+                            desc = str(info.get("description", "")).lower()
+                            ips = [str(ip) for ip in (info.get("ips") or []) if "." in str(ip)]
+                            if "plcsim" in desc and ips:
+                                resolved = str(info.get("name", ""))
+                                break
+                    except Exception:
+                        resolved = ""
+                    scapy_iface = resolved
+
+                if scapy_iface:
+                    def _on_scapy_pkt(pkt_obj: Any) -> None:
+                        if not self._running:
+                            return
+                        pkt = self.parse_ipv4_packet(bytes(pkt_obj), has_ethernet=True)
+                        if pkt is None:
+                            return
+                        src_ip, dst_ip, src_port, dst_port, proto, length, tcp_flags, win_size = pkt
+                        if port_filter and (src_port != port_filter and dst_port != port_filter):
+                            return
+                        self.process_packet(
+                            src_ip, dst_ip, src_port, dst_port, proto, length,
+                            tcp_flags=tcp_flags, win_size=win_size,
+                            header_len=getattr(pkt, "header_len", 20),
+                            l4_payload_len=getattr(pkt, "l4_payload_len", None),
+                            src_mac=getattr(pkt, "src_mac", None),
+                            ot_func_code=getattr(pkt, "ot_func_code", None),
+                            ot_is_read=getattr(pkt, "ot_is_read", False),
+                            ot_is_write=getattr(pkt, "ot_is_write", False),
+                        )
+
+                    sniffer = scapy.AsyncSniffer(iface=scapy_iface, store=False, prn=_on_scapy_pkt)
+                    sniffer.start()
+                    self._scapy_sniffer = sniffer
+                    self.bound_host = scapy_iface
+                    self.last_capture_mode = "scapy_iface"
+
+                    def _flush_loop() -> None:
+                        while self._running:
+                            time.sleep(1.0)
+                            if self._running:
+                                self.flush_expired_flows()
+
+                    self._thread = threading.Thread(target=_flush_loop, daemon=True, name="CyberGuard-ScapyFlush")
+                    self._thread.start()
+                    logger.info("Live packet sniffer started via Scapy on iface=%s", scapy_iface)
+                    return True
+            except Exception as scapy_err:
+                logger.warning("Scapy capture on %s unavailable (%s); falling back to raw socket.", scapy_iface, scapy_err)
+                self._scapy_sniffer = None
+
         try:
             if platform.system().lower() == "windows":
-                # Windows raw IP socket with intelligent adapter binding
+                # Windows raw IP socket with explicit override or active adapter discovery
                 s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IP)
                 candidates = []
                 if host and host != "0.0.0.0":
                     candidates.append(host)
                 else:
-                    # Dynamically discover active local adapter IP before falling back to loopback
+                    env_host = os.getenv("CG_SNIFFER_HOST", "").strip()
+                    if env_host:
+                        candidates.append(env_host)
                     try:
                         cand_ip = socket.gethostbyname(socket.gethostname())
-                        if cand_ip and cand_ip != "127.0.0.1":
+                        if cand_ip and cand_ip != "127.0.0.1" and cand_ip not in candidates:
                             candidates.append(cand_ip)
                     except Exception:
                         pass
-                    candidates.append("127.0.0.1")
+                    if "127.0.0.1" not in candidates:
+                        candidates.append("127.0.0.1")
 
                 bound_host = None
                 last_err = None
@@ -908,6 +983,7 @@ class LiveFlowSniffer:
                         last_err = b_err
                 if bound_host is None:
                     raise last_err or RuntimeError("Failed to bind Windows raw socket")
+                self.bound_host = bound_host
 
                 try:
                     s.ioctl(socket.SIO_RCVALL, socket.RCVALL_ON)
@@ -990,6 +1066,13 @@ class LiveFlowSniffer:
     def stop_capture(self) -> None:
         """Halt packet capture and flush all remaining in-flight flows."""
         self._running = False
+        scapy_snf = self._scapy_sniffer
+        self._scapy_sniffer = None
+        if scapy_snf is not None:
+            try:
+                scapy_snf.stop()
+            except Exception:
+                pass
         sock = self._raw_socket
         self._raw_socket = None
         if sock:
@@ -1008,6 +1091,7 @@ class LiveFlowSniffer:
         for key in remaining_keys:
             self._flush_flow_internal(key)
 
+        self.bound_host = None
         self.last_capture_mode = "idle"
         logger.info("Live packet sniffer stopped. Flushed all flows.")
 
@@ -1018,6 +1102,7 @@ class LiveFlowSniffer:
         return {
             "is_capturing": self._running,
             "mode": self.last_capture_mode,
+            "bound_host": self.bound_host,
             "active_flows": active_count,
             "total_packets_captured": self.total_packets_captured,
             "total_flows_flushed": self.total_flows_flushed,
