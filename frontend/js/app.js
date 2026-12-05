@@ -7,6 +7,7 @@ window.CG = window.CG || {};
   const VIEWS = [
     "overview",
     "cps-safety",
+    "plc-lab",
     "operations",
     "suricata",
     "ingest",

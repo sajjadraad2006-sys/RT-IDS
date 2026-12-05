@@ -374,5 +374,6 @@ window.CG = window.CG || {};
     sessionStorage.removeItem("cg-auth-user");
   };
 
+  API.tryFetch = tryFetch;
   root.api = API;
 })(window.CG);

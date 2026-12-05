@@ -115,6 +115,9 @@
     document.querySelectorAll("[data-lab-scenario]").forEach((btn) => {
       btn.addEventListener("click", () => runScenario(btn.getAttribute("data-lab-scenario")));
     });
+    window.CG = window.CG || {};
+    window.CG.onView = window.CG.onView || {};
+    window.CG.onView["plc-lab"] = refreshStatus;
     $("nav-plc-lab")?.addEventListener("click", refreshStatus);
   });
 })();
