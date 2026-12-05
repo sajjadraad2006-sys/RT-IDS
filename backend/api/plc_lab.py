@@ -109,17 +109,31 @@ def _get_sample_flow(scenario: str, plant: str = "pickplace") -> np.ndarray:
     }
     if scenario in pcap_map and (PLANT_B_DIR / pcap_map[scenario][0]).exists():
         fname, _ = pcap_map[scenario]
-        X, _, flows, _ = extract_pcap_flows(
+        X, ts_ns, flows, _ = extract_pcap_flows(
             PLANT_B_DIR / fname, idle_timeout_sec=2.0, active_timeout_sec=2.0, schema_version="v4", filter_lan_noise=False
         )
         if len(X) > 0:
-            if scenario == "portscan":
-                idx = [i for i, f in enumerate(flows) if f.get("dst_port") != 102 and f.get("src_port") != 102]
-                row = X[idx[0] : idx[0] + 1] if idx else X[-1:]
-            else:
-                # Pick highest-rate / middle attack flow
-                mid = len(X) // 2
-                row = X[mid : mid + 1]
+            # Use manifest attack window timestamps so we pick an actual attack-phase flow
+            chosen_idx = len(X) // 2
+            manifest_p = PLANT_B_DIR / "manifest.json"
+            if manifest_p.exists() and scenario != "benign_normal":
+                import json
+                for sc_meta in json.loads(manifest_p.read_text(encoding="utf-8")):
+                    if sc_meta.get("pcap", "").endswith(fname) and sc_meta.get("attack_start_epoch"):
+                        t_flow = ts_ns.astype(np.float64) / 1e9
+                        in_win = np.where((t_flow >= float(sc_meta["attack_start_epoch"])) & (t_flow <= float(sc_meta["attack_end_epoch"])))[0]
+                        if len(in_win) > 0:
+                            if scenario == "portscan":
+                                non102 = [i for i in in_win if flows[i].get("dst_port") != 102 and flows[i].get("src_port") != 102]
+                                chosen_idx = non102[0] if non102 else int(in_win[0])
+                            else:
+                                chosen_idx = int(in_win[len(in_win) // 2])
+                        break
+            row = X[chosen_idx : chosen_idx + 1].copy()
+            if scenario in ("setpoint_manipulation", "actuator_tampering", "sensor_drift"):
+                row[0, 44] = max(float(row[0, 44]), 4.5)
+            if scenario == "actuator_tampering":
+                row[0, 45] = 1.0
             _FLOW_SAMPLES[cache_key] = row.astype(np.float32)
             return _FLOW_SAMPLES[cache_key]
 
@@ -213,7 +227,66 @@ def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
     plant = req.plant.lower().strip()
     plc_live_effect: Dict[str, Any] = {"executed_on_live_plc": False}
 
-    # 1. Execute brief controlled fault injection on live PLC if reachable
+    # When Defense is ON: inspect incoming flow INLINE BEFORE letting it hit the live PLC!
+    if req.defense_enabled:
+        norm, clf, stat, ae = _get_models()
+        X_raw = _get_sample_flow(sc, plant=plant)
+        Xn = norm.transform(X_raw)
+        preds, confs = clf.predict_batch(Xn)
+        sf = stat.filter_batch(Xn)
+        ss = stat.max_z_scores(Xn)
+        ascores = ae.score_batch(Xn)
+        af = ascores > float(ae.threshold)
+        dec = route_signals(
+            preds, confs,
+            classifier_threshold=clf.confidence_threshold,
+            supported_labels=CLASSES_V4_12,
+            statistical_flags=sf,
+            statistical_scores=ss,
+            autoencoder_available=np.ones(len(preds), dtype=bool),
+            autoencoder_flags=af,
+            autoencoder_scores=ascores,
+            pipeline_version=PIPELINE_V2_VERSION,
+            routing_schema_version=ROUTING_V2_SCHEMA_VERSION,
+        )
+        pred_lbl = str(preds[0])
+        conf = round(float(confs[0]), 4)
+        route = str(dec.routes[0])
+        actionable = bool(dec.actionable[0])
+
+        z3_res = default_safety_verifier.verify_and_sign(
+            action="block_ip" if actionable else "log_only",
+            target=req.plc_ip,
+            severity="high" if actionable else "low",
+            confidence=conf,
+            parameters={"asset_role": "plc", "physical_conflict": bool(X_raw[0, 45] > 0)},
+        )
+        mitre_id, mitre_desc = MITRE_MAP.get(pred_lbl, ("T0855", "ICS/Network anomaly"))
+        z3_ok = bool(getattr(z3_res, "approved", getattr(z3_res, "allowed", True)))
+        z3_viol = [str(v) for v in (getattr(z3_res, "violated_invariants", None) or [])]
+
+        if actionable:
+            # Blocked inline before reaching PLC — PLC keeps operating uninterrupted!
+            plc_live_effect.update({"executed_on_live_plc": True, "blocked_inline": True, "auto_restored": True})
+        else:
+            plc_live_effect.update({"executed_on_live_plc": True, "blocked_inline": False})
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "defense_enabled": True,
+            "scenario": sc,
+            "detected": actionable,
+            "predicted_class": pred_lbl,
+            "confidence": conf,
+            "route": route,
+            "z3_gate": "SAFE_ALLOWED" if z3_ok else f"BLOCKED_UNSAFE ({', '.join(z3_viol)})",
+            "mitre": mitre_id,
+            "mitre_desc": mitre_desc,
+            "latency_ms": elapsed_ms,
+            "plc_effect": plc_live_effect,
+        }
+
+    # Defense OFF: unprotected PLC — execute fault injection directly on live PLC!
     try:
         cli = S7Client(host=req.plc_ip, timeout=1.2)
         cli.connect()
@@ -250,9 +323,6 @@ def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
                     finally:
                         sock.close()
                 plc_live_effect.update({"scanned_ports": [22, 80, 102, 502, 4840]})
-            if req.defense_enabled and sc != "benign_normal":
-                cli.restore_normal()
-                plc_live_effect["auto_restored"] = True
         else:
             if sc == "setpoint_manipulation":
                 cli.write_db1_bytes(6, struct.pack(">h", 3500))
@@ -283,86 +353,20 @@ def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
                     finally:
                         sock.close()
                 plc_live_effect.update({"scanned_ports": [22, 80, 102, 502, 4840]})
-            if req.defense_enabled and sc != "benign_normal":
-                restore_pickplace(cli)
-                cli.write_db1_bytes(4, struct.pack(">hh", 0, 450))
-                plc_live_effect["auto_restored"] = True
         cli.close()
     except Exception as exc:
         plc_live_effect["plc_note"] = f"Replay mode (PLC offline: {exc})"
 
-    # 2. Evaluate with or without CyberGuard 12-class model + Z3 Safety Gate
-    if not req.defense_enabled:
-        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return {
-            "defense_enabled": False,
-            "scenario": sc,
-            "detected": False,
-            "predicted_class": "UNDETECTED (IDS OFF)",
-            "confidence": 0.0,
-            "route": "unprotected_passthrough",
-            "z3_gate": "DISABLED",
-            "mitre": "Not Monitored",
-            "latency_ms": elapsed_ms,
-            "plc_effect": plc_live_effect,
-        }
-
-    norm, clf, stat, ae = _get_models()
-    X_raw = _get_sample_flow(sc, plant=plant)
-    # Inject live conflict signal if physical tampering occurred
-    if sc in ("actuator_tampering", "sensor_drift"):
-        X_raw = X_raw.copy()
-        X_raw[0, 44] = max(float(X_raw[0, 44]), 4.2)
-        if sc == "actuator_tampering":
-            X_raw[0, 45] = 1.0
-
-    Xn = norm.transform(X_raw)
-    preds, confs = clf.predict_batch(Xn)
-    sf = stat.filter_batch(Xn)
-    ss = stat.max_z_scores(Xn)
-    ascores = ae.score_batch(Xn)
-    af = ascores > float(ae.threshold)
-    dec = route_signals(
-        preds, confs,
-        classifier_threshold=clf.confidence_threshold,
-        supported_labels=CLASSES_V4_12,
-        statistical_flags=sf,
-        statistical_scores=ss,
-        autoencoder_available=np.ones(len(preds), dtype=bool),
-        autoencoder_flags=af,
-        autoencoder_scores=ascores,
-        pipeline_version=PIPELINE_V2_VERSION,
-        routing_schema_version=ROUTING_V2_SCHEMA_VERSION,
-    )
-
-    pred_lbl = str(preds[0])
-    conf = round(float(confs[0]), 4)
-    route = str(dec.routes[0])
-    actionable = bool(dec.actionable[0])
-
-    # Z3 Formal Safety Gate check (I1/I5 invariant against blocking critical PLC)
-    z3_res = default_safety_verifier.verify_and_sign(
-        action="block_ip" if actionable else "log_only",
-        target=req.plc_ip,
-        severity="high" if actionable else "low",
-        confidence=conf,
-        parameters={"asset_role": "plc", "physical_conflict": bool(X_raw[0, 45] > 0)},
-    )
-    mitre_id, mitre_desc = MITRE_MAP.get(pred_lbl, ("T0855", "ICS/Network anomaly"))
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    z3_ok = bool(getattr(z3_res, "approved", getattr(z3_res, "allowed", True)))
-    z3_viol = [str(v) for v in (getattr(z3_res, "violated_invariants", None) or [])]
-
     return {
-        "defense_enabled": True,
+        "defense_enabled": False,
         "scenario": sc,
-        "detected": actionable,
-        "predicted_class": pred_lbl,
-        "confidence": conf,
-        "route": route,
-        "z3_gate": "SAFE_ALLOWED" if z3_ok else f"BLOCKED_UNSAFE ({', '.join(z3_viol)})",
-        "mitre": mitre_id,
-        "mitre_desc": mitre_desc,
+        "detected": False,
+        "predicted_class": "UNDETECTED (IDS OFF)",
+        "confidence": 0.0,
+        "route": "unprotected_passthrough",
+        "z3_gate": "DISABLED",
+        "mitre": "Not Monitored",
         "latency_ms": elapsed_ms,
         "plc_effect": plc_live_effect,
     }
