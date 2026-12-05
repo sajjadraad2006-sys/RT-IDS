@@ -8,6 +8,10 @@
     return ($("lab-plc-ip")?.value || "192.168.10.20").trim();
   }
 
+  function getPlant() {
+    return ($("lab-plant-select")?.value || "pickplace").trim();
+  }
+
   function isDefenseOn() {
     return Boolean($("lab-defense-toggle")?.checked);
   }
@@ -24,17 +28,18 @@
 
   async function refreshStatus() {
     const ip = getPlcIp();
+    const plant = getPlant();
     try {
-      const data = await window.CG.api.tryFetch(`/api/plc-lab/status?plc_ip=${encodeURIComponent(ip)}`, {}, 3500);
+      const data = await window.CG.api.tryFetch(`/api/plc-lab/status?plc_ip=${encodeURIComponent(ip)}&plant=${encodeURIComponent(plant)}`, {}, 3500);
       const stEl = $("lab-plc-conn");
       if (stEl) {
         stEl.textContent = data.online ? `ONLINE (${ip})` : `REPLAY / OFFLINE (${ip})`;
         stEl.className = data.online ? "metric-value mono tabular text-ok" : "metric-value mono tabular text-warn";
       }
       if (data.state) {
-        $("lab-plc-step").textContent = `Step ${data.state.step}`;
+        $("lab-plc-step").textContent = String(data.state.step);
         $("lab-plc-count").textContent = String(data.state.part_count);
-        $("lab-plc-wait").textContent = `${data.state.min_wait_ms} ms`;
+        $("lab-plc-wait").textContent = String(data.state.min_wait_ms);
         const conf = $("lab-plc-conflict");
         conf.textContent = data.state.safety_conflict > 0 ? `CONFLICT (${data.state.safety_conflict})` : "SAFE (0)";
         conf.className = data.state.safety_conflict > 0 ? "metric-value mono tabular text-danger" : "metric-value mono tabular text-ok";
@@ -46,10 +51,11 @@
 
   async function runScenario(scenario) {
     const ip = getPlcIp();
+    const plant = getPlant();
     const defOn = isDefenseOn();
     const body = $("lab-results-body");
     const statusTag = $("lab-run-status");
-    if (statusTag) statusTag.textContent = `Running ${scenario} (${defOn ? "Model ON" : "Model OFF"})...`;
+    if (statusTag) statusTag.textContent = `Running ${scenario} on ${plant} (${defOn ? "Model ON" : "Model OFF"})...`;
 
     try {
       const res = await window.CG.api.tryFetch(
@@ -57,7 +63,7 @@
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scenario, defense_enabled: defOn, plc_ip: ip }),
+          body: JSON.stringify({ scenario, defense_enabled: defOn, plc_ip: ip, plant }),
         },
         10000
       );
@@ -93,8 +99,9 @@
 
   async function restorePlc() {
     const ip = getPlcIp();
+    const plant = getPlant();
     try {
-      const res = await window.CG.api.tryFetch(`/api/plc-lab/restore?plc_ip=${encodeURIComponent(ip)}`, { method: "POST" }, 4000);
+      const res = await window.CG.api.tryFetch(`/api/plc-lab/restore?plc_ip=${encodeURIComponent(ip)}&plant=${encodeURIComponent(plant)}`, { method: "POST" }, 4000);
       if ($("lab-run-status")) {
         $("lab-run-status").textContent = res.ok ? `PLC Restored (Step=${res.step}, MinWait=${res.min_wait_ms}ms)` : `Restore failed: ${res.error}`;
       }
@@ -110,6 +117,11 @@
       toggle.addEventListener("change", updateDefenseBadge);
       updateDefenseBadge();
     }
+    $("lab-plant-select")?.addEventListener("change", () => {
+      const ipInput = $("lab-plc-ip");
+      if (ipInput) ipInput.value = getPlant() === "levelcontrol" ? "192.168.10.1" : "192.168.10.20";
+      refreshStatus();
+    });
     $("btn-lab-refresh")?.addEventListener("click", refreshStatus);
     $("btn-lab-restore")?.addEventListener("click", restorePlc);
     document.querySelectorAll("[data-lab-scenario]").forEach((btn) => {

@@ -26,12 +26,19 @@ from ..detection.pcap_extractor import extract_pcap_flows
 from ..detection.router import route_signals
 from ..detection.statistical import StatisticalFilter
 from ..safety.formal_verifier import default_safety_verifier
-from scripts.collect_ics_dataset import S7Client
+from scripts.collect_ics_dataset import (
+    OFF_DISCHARGE_VALVE_CMD,
+    OFF_FILL_VALVE_CMD,
+    OFF_LEVEL_BIAS,
+    OFF_SETPOINT_V,
+    S7Client,
+)
 from scripts.collect_plant_b_pickplace import read_pickplace_db1, restore_pickplace
 
 router = APIRouter(prefix="/api/plc-lab", tags=["plc-lab"])
 
 MODEL_DIR = BASE_DIR / "data" / "models" / "candidates" / "candidate-universal-ics-v4-plus"
+PLANT_A_CACHE = BASE_DIR / "data" / "datasets" / "ics_level_control_v2" / "caches" / "ics_heldout_v4.npz"
 PLANT_B_DIR = BASE_DIR / "data" / "datasets" / "ics_plant_b_pickplace"
 EXTRA_CACHE_DIR = BASE_DIR / "data" / "datasets" / "ics_extra_v4_cache"
 
@@ -71,9 +78,26 @@ def _get_models():
     return _MODEL_CACHE["norm"], _MODEL_CACHE["clf"], _MODEL_CACHE["stat"], _MODEL_CACHE["ae"]
 
 
-def _get_sample_flow(scenario: str) -> np.ndarray:
-    if scenario in _FLOW_SAMPLES:
-        return _FLOW_SAMPLES[scenario]
+def _get_sample_flow(scenario: str, plant: str = "pickplace") -> np.ndarray:
+    cache_key = f"{plant}:{scenario}"
+    if cache_key in _FLOW_SAMPLES:
+        return _FLOW_SAMPLES[cache_key]
+
+    if plant == "levelcontrol" and PLANT_A_CACHE.exists():
+        lbl_map = {
+            "benign_normal": "Benign",
+            "setpoint_manipulation": "Setpoint_Manipulation",
+            "actuator_tampering": "Actuator_Tampering",
+            "sensor_drift": "Sensor_Drift",
+            "query_rate_flood": "Query_Rate_Flood",
+            "portscan": "PortScan",
+        }
+        if scenario in lbl_map:
+            d = np.load(PLANT_A_CACHE, allow_pickle=False)
+            m = np.where(d["y"].astype(str) == lbl_map[scenario])[0]
+            if len(m) > 0:
+                _FLOW_SAMPLES[cache_key] = d["X"][m[0] : m[0] + 1].astype(np.float32)
+                return _FLOW_SAMPLES[cache_key]
 
     pcap_map = {
         "benign_normal": ("benign_pickplace_normal.pcap", "Benign"),
@@ -96,8 +120,8 @@ def _get_sample_flow(scenario: str) -> np.ndarray:
                 # Pick highest-rate / middle attack flow
                 mid = len(X) // 2
                 row = X[mid : mid + 1]
-            _FLOW_SAMPLES[scenario] = row.astype(np.float32)
-            return _FLOW_SAMPLES[scenario]
+            _FLOW_SAMPLES[cache_key] = row.astype(np.float32)
+            return _FLOW_SAMPLES[cache_key]
 
     # Edge-IIoTset fallback for DDoS / WebAttack / BruteForce
     edge_npz = EXTRA_CACHE_DIR / "edge_iiotset_v4.npz"
@@ -107,8 +131,8 @@ def _get_sample_flow(scenario: str) -> np.ndarray:
         target_lbl = {"ddos": "DDoS", "webattack": "WebAttack", "bruteforce": "BruteForce"}.get(scenario, "DDoS")
         m = np.where(y_te == target_lbl)[0]
         if len(m) > 0:
-            _FLOW_SAMPLES[scenario] = X_te[m[0] : m[0] + 1].astype(np.float32)
-            return _FLOW_SAMPLES[scenario]
+            _FLOW_SAMPLES[cache_key] = X_te[m[0] : m[0] + 1].astype(np.float32)
+            return _FLOW_SAMPLES[cache_key]
 
     return np.zeros((1, len(FEATURE_NAMES_V4)), dtype=np.float32)
 
@@ -117,35 +141,46 @@ class ScenarioRequest(BaseModel):
     scenario: str
     defense_enabled: bool = True
     plc_ip: str = "192.168.10.20"
+    plant: str = "pickplace"
 
 
 @router.get("/status")
-def get_plc_status(plc_ip: str = "192.168.10.20") -> Dict[str, Any]:
+def get_plc_status(plc_ip: str = "192.168.10.20", plant: str = "pickplace") -> Dict[str, Any]:
     online = False
     state: Optional[Dict[str, Any]] = None
     err: Optional[str] = None
     try:
         cli = S7Client(host=plc_ip, timeout=1.2)
         cli.connect()
-        s = read_pickplace_db1(cli)
+        if plant == "levelcontrol":
+            s = cli.read_db1()
+            state = {
+                "system_running": s.system_running,
+                "step": f"Level {s.level_v:.2f}V",
+                "min_wait_ms": f"SP {s.setpoint_v:.2f}V",
+                "part_count": f"Fill {s.fill_valve_cmd:.1f}V",
+                "cycle_elapsed_ms": 0,
+                "safety_conflict": 1 if (s.override_valves or abs(s.level_bias) > 0.1) else 0,
+            }
+        else:
+            s = read_pickplace_db1(cli)
+            state = {
+                "system_running": s.system_running,
+                "step": f"Step {s.step}",
+                "min_wait_ms": f"{s.min_wait_ms} ms",
+                "part_count": str(s.part_count),
+                "cycle_elapsed_ms": s.cycle_elapsed_ms,
+                "safety_conflict": s.safety_conflict,
+            }
         cli.close()
         online = True
-        state = {
-            "system_running": s.system_running,
-            "step": s.step,
-            "min_wait_ms": s.min_wait_ms,
-            "part_count": s.part_count,
-            "cycle_elapsed_ms": s.cycle_elapsed_ms,
-            "safety_conflict": s.safety_conflict,
-            "override_actuators": s.override_actuators,
-            "override_sensors": s.override_sensors,
-        }
     except Exception as exc:
         err = str(exc)
 
     return {
         "online": online,
         "plc_ip": plc_ip,
+        "plant": plant,
         "state": state,
         "error": err,
         "model_ready": (MODEL_DIR / "artifacts.json").exists(),
@@ -154,10 +189,14 @@ def get_plc_status(plc_ip: str = "192.168.10.20") -> Dict[str, Any]:
 
 
 @router.post("/restore")
-def restore_plc(plc_ip: str = "192.168.10.20") -> Dict[str, Any]:
+def restore_plc(plc_ip: str = "192.168.10.20", plant: str = "pickplace") -> Dict[str, Any]:
     try:
         cli = S7Client(host=plc_ip, timeout=1.5)
         cli.connect()
+        if plant == "levelcontrol":
+            cli.restore_normal()
+            cli.close()
+            return {"ok": True, "step": "LevelControl Normal", "min_wait_ms": "PI Active", "safety_conflict": 0}
         restore_pickplace(cli)
         cli.write_db1_bytes(4, struct.pack(">hh", 0, 450))
         s = read_pickplace_db1(cli)
@@ -171,6 +210,7 @@ def restore_plc(plc_ip: str = "192.168.10.20") -> Dict[str, Any]:
 def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
     t0 = time.perf_counter()
     sc = req.scenario.lower().strip()
+    plant = req.plant.lower().strip()
     plc_live_effect: Dict[str, Any] = {"executed_on_live_plc": False}
 
     # 1. Execute brief controlled fault injection on live PLC if reachable
@@ -178,40 +218,75 @@ def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
         cli = S7Client(host=req.plc_ip, timeout=1.2)
         cli.connect()
         plc_live_effect["executed_on_live_plc"] = True
-        if sc == "setpoint_manipulation":
-            cli.write_db1_bytes(6, struct.pack(">h", 3500))
-            time.sleep(0.4)
-            s = read_pickplace_db1(cli)
-            plc_live_effect.update({"min_wait_ms": s.min_wait_ms, "step": s.step, "safety_conflict": s.safety_conflict})
-        elif sc == "actuator_tampering":
-            cli.write_db1_bytes(0, bytes([0x83, 0x01]))  # MoveX=1, MoveZ=1, Grab=0
-            time.sleep(0.5)
-            s = read_pickplace_db1(cli)
-            plc_live_effect.update({"step": s.step, "safety_conflict": s.safety_conflict, "cmd_grab": s.cmd_grab, "cmd_move_z": s.cmd_move_z})
-        elif sc == "sensor_drift":
-            cli.write_db1_bytes(0, bytes([0x0D]))  # Spoof Entry=1, Detected=0
-            time.sleep(0.4)
-            s = read_pickplace_db1(cli)
-            plc_live_effect.update({"override_sensors": s.override_sensors, "step": s.step})
-        elif sc == "query_rate_flood":
-            for _ in range(30):
-                read_pickplace_db1(cli)
-            s = read_pickplace_db1(cli)
-            plc_live_effect.update({"burst_s7_reads": 30, "cycle_elapsed_ms": s.cycle_elapsed_ms})
-        elif sc == "portscan":
-            for port in [22, 80, 102, 502, 4840]:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(0.08)
-                try:
-                    sock.connect_ex((req.plc_ip, port))
-                finally:
-                    sock.close()
-            plc_live_effect.update({"scanned_ports": [22, 80, 102, 502, 4840]})
-        # If defense is ON, immediately auto-restore PLC to safe state
-        if req.defense_enabled and sc != "benign_normal":
-            restore_pickplace(cli)
-            cli.write_db1_bytes(4, struct.pack(">hh", 0, 450))
-            plc_live_effect["auto_restored"] = True
+        if plant == "levelcontrol":
+            if sc == "setpoint_manipulation":
+                cli.set_overrides(override_setpoint=True, override_valves=False)
+                cli.write_real(OFF_SETPOINT_V, 9.2)
+                time.sleep(0.4)
+                s = cli.read_db1()
+                plc_live_effect.update({"setpoint_v": round(s.setpoint_v, 2), "level_v": round(s.level_v, 2)})
+            elif sc == "actuator_tampering":
+                cli.set_overrides(override_setpoint=False, override_valves=True)
+                cli.write_real(OFF_FILL_VALVE_CMD, 10.0)
+                cli.write_real(OFF_DISCHARGE_VALVE_CMD, 10.0)
+                time.sleep(0.4)
+                s = cli.read_db1()
+                plc_live_effect.update({"fill_valve": round(s.fill_valve_cmd, 2), "discharge_valve": round(s.discharge_valve_cmd, 2)})
+            elif sc == "sensor_drift":
+                cli.write_real(OFF_LEVEL_BIAS, -3.5)
+                time.sleep(0.4)
+                s = cli.read_db1()
+                plc_live_effect.update({"level_bias": round(s.level_bias, 2), "level_v": round(s.level_v, 2)})
+            elif sc == "query_rate_flood":
+                for _ in range(30):
+                    cli.read_db1()
+                plc_live_effect.update({"burst_s7_reads": 30})
+            elif sc == "portscan":
+                for port in [22, 80, 102, 502, 4840]:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.settimeout(0.08)
+                    try:
+                        sock.connect_ex((req.plc_ip, port))
+                    finally:
+                        sock.close()
+                plc_live_effect.update({"scanned_ports": [22, 80, 102, 502, 4840]})
+            if req.defense_enabled and sc != "benign_normal":
+                cli.restore_normal()
+                plc_live_effect["auto_restored"] = True
+        else:
+            if sc == "setpoint_manipulation":
+                cli.write_db1_bytes(6, struct.pack(">h", 3500))
+                time.sleep(0.4)
+                s = read_pickplace_db1(cli)
+                plc_live_effect.update({"min_wait_ms": s.min_wait_ms, "step": s.step, "safety_conflict": s.safety_conflict})
+            elif sc == "actuator_tampering":
+                cli.write_db1_bytes(0, bytes([0x83, 0x01]))
+                time.sleep(0.5)
+                s = read_pickplace_db1(cli)
+                plc_live_effect.update({"step": s.step, "safety_conflict": s.safety_conflict, "cmd_grab": s.cmd_grab, "cmd_move_z": s.cmd_move_z})
+            elif sc == "sensor_drift":
+                cli.write_db1_bytes(0, bytes([0x0D]))
+                time.sleep(0.4)
+                s = read_pickplace_db1(cli)
+                plc_live_effect.update({"override_sensors": s.override_sensors, "step": s.step})
+            elif sc == "query_rate_flood":
+                for _ in range(30):
+                    read_pickplace_db1(cli)
+                s = read_pickplace_db1(cli)
+                plc_live_effect.update({"burst_s7_reads": 30, "cycle_elapsed_ms": s.cycle_elapsed_ms})
+            elif sc == "portscan":
+                for port in [22, 80, 102, 502, 4840]:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.settimeout(0.08)
+                    try:
+                        sock.connect_ex((req.plc_ip, port))
+                    finally:
+                        sock.close()
+                plc_live_effect.update({"scanned_ports": [22, 80, 102, 502, 4840]})
+            if req.defense_enabled and sc != "benign_normal":
+                restore_pickplace(cli)
+                cli.write_db1_bytes(4, struct.pack(">hh", 0, 450))
+                plc_live_effect["auto_restored"] = True
         cli.close()
     except Exception as exc:
         plc_live_effect["plc_note"] = f"Replay mode (PLC offline: {exc})"
@@ -233,7 +308,7 @@ def run_lab_scenario(req: ScenarioRequest) -> Dict[str, Any]:
         }
 
     norm, clf, stat, ae = _get_models()
-    X_raw = _get_sample_flow(sc)
+    X_raw = _get_sample_flow(sc, plant=plant)
     # Inject live conflict signal if physical tampering occurred
     if sc in ("actuator_tampering", "sensor_drift"):
         X_raw = X_raw.copy()
