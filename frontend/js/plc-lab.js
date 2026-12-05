@@ -79,14 +79,20 @@
           : (res.plc_effect?.executed_on_live_plc
             ? `Live PLC (${res.plc_effect.auto_restored ? "Auto-Restored" : "Impacted"})`
             : "Replay Flow");
+        const verdictTxt = (res.defense_enabled && res.detected && res.predicted_class === "Benign")
+          ? `Anomaly Blocked (${res.route})`
+          : res.predicted_class;
+        const mitreTxt = (res.defense_enabled && res.detected && res.mitre === "None")
+          ? "Physical Twin / OOD"
+          : res.mitre;
         tr.innerHTML = `
           <td class="mono">${new Date().toLocaleTimeString()}</td>
           <td>${modeHtml}</td>
           <td class="mono">${res.scenario}</td>
-          <td class="mono ${verdictClass}">${res.predicted_class}</td>
+          <td class="mono ${verdictClass}">${verdictTxt}</td>
           <td class="mono tabular">${confTxt}</td>
           <td class="mono">${res.z3_gate}</td>
-          <td class="mono">${res.mitre}</td>
+          <td class="mono">${mitreTxt}</td>
           <td class="mono tabular">${res.latency_ms} ms</td>
           <td class="mono">${effectTxt}</td>
         `;
