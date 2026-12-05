@@ -34,6 +34,10 @@ _MODBUS_READ_FCS = frozenset({0x01, 0x02, 0x03, 0x04, 0x07, 0x0B, 0x0C, 0x11, 0x
 _MODBUS_WRITE_FCS = frozenset({0x05, 0x06, 0x08, 0x0F, 0x10, 0x15, 0x16, 0x17, 0x2B})
 _DNP3_READ_FCS = frozenset({0x01, 0x16, 0x17})
 _DNP3_WRITE_FCS = frozenset({0x02, 0x03, 0x04, 0x05, 0x06, 0x0D, 0x0E, 0x0F, 0x10, 0x12, 0x13, 0x14, 0x15})
+_S7PLUS_READ_FCS = frozenset({0x04BB, 0x0524, 0x054C, 0x0586})
+_S7PLUS_WRITE_FCS = frozenset({0x04CA, 0x04D4, 0x04F2, 0x0542, 0x056B})
+_ENIP_KNOWN_CMDS = frozenset({0x0001, 0x0004, 0x0063, 0x0064, 0x0065, 0x0066, 0x006F, 0x0070})
+_OPCUA_MSG_TYPES = (b"HEL", b"ACK", b"ERR", b"OPN", b"CLO", b"MSG")
 
 
 def parse_ot_payload(src_port: int, dst_port: int, payload: bytes) -> tuple[int | None, bool, bool]:
@@ -49,17 +53,32 @@ def parse_ot_payload(src_port: int, dst_port: int, payload: bytes) -> tuple[int 
     if 20000 in ports and len(payload) >= 13 and payload[0:2] == b"\x05\x64":
         fc = payload[12]
         return fc, (fc in _DNP3_READ_FCS), (fc in _DNP3_WRITE_FCS)
-    # S7comm over TPKT/COTP (port 102): Job (0x01)/Userdata (0x07) have 10-byte S7 header (FC@17),
-    # while Ack (0x02)/Ack_Data (0x03) have 12-byte S7 header (FC@19).
-    if 102 in ports and len(payload) >= 18 and payload[0:2] == b"\x03\x00" and payload[7] == 0x32:
-        rosctr = payload[8]
-        if rosctr in (0x02, 0x03):
-            if len(payload) < 20:
-                return None, False, False
-            fc = payload[19]
-        else:
-            fc = payload[17]
-        return fc, (fc == 0x04), (fc in (0x05, 0x28, 0x29))
+    # S7comm classic (0x32) and S7comm-Plus (0x72) over TPKT/COTP (port 102)
+    if 102 in ports and payload[0:2] == b"\x03\x00" and len(payload) >= 16:
+        proto_id = payload[7]
+        if proto_id == 0x32 and len(payload) >= 18:
+            rosctr = payload[8]
+            if rosctr in (0x02, 0x03):
+                if len(payload) < 20:
+                    return None, False, False
+                fc = payload[19]
+            elif rosctr == 0x07 and len(payload) >= 22:
+                fc = payload[21]
+            else:
+                fc = payload[17]
+            return fc, (fc == 0x04), (fc in (0x05, 0x28, 0x29))
+        if proto_id == 0x72:
+            fc = int.from_bytes(payload[14:16], "big")
+            return fc, (fc in _S7PLUS_READ_FCS), (fc in _S7PLUS_WRITE_FCS)
+    # OPC UA TCP binary transport (port 4840): 3-byte chunk header (HEL/ACK/ERR/OPN/CLO/MSG)
+    if 4840 in ports and len(payload) >= 8 and payload[0:3] in _OPCUA_MSG_TYPES:
+        fc = int.from_bytes(payload[0:3], "big")
+        return fc, False, False
+    # EtherNet/IP (port 44818): 24-byte encapsulation header with LE command
+    if 44818 in ports and len(payload) >= 24:
+        cmd = int.from_bytes(payload[0:2], "little")
+        if cmd in _ENIP_KNOWN_CMDS:
+            return cmd, False, False
     # MQTT (port 1883 / 8883)
     if (1883 in ports or 8883 in ports) and len(payload) >= 2:
         pkt_type = (payload[0] >> 4) & 0x0F
@@ -915,7 +934,24 @@ class LiveFlowSniffer:
                     def _on_scapy_pkt(pkt_obj: Any) -> None:
                         if not self._running:
                             return
-                        pkt = self.parse_ipv4_packet(bytes(pkt_obj), has_ethernet=True)
+                        raw_bytes = bytes(pkt_obj)
+                        if len(raw_bytes) >= 42 and raw_bytes[12:14] == b"\x08\x06":
+                            arp_parsed = self.parse_arp_packet(raw_bytes[14:], src_mac=raw_bytes[6:12])
+                            if arp_parsed is not None:
+                                sender_ip, target_ip, sender_mac = arp_parsed
+                                self.process_packet(
+                                    sender_ip,
+                                    target_ip,
+                                    0,
+                                    0,
+                                    0,
+                                    len(raw_bytes) - 14,
+                                    header_len=len(raw_bytes) - 14,
+                                    l4_payload_len=0,
+                                    src_mac=sender_mac,
+                                )
+                            return
+                        pkt = self.parse_ipv4_packet(raw_bytes, has_ethernet=True)
                         if pkt is None:
                             return
                         src_ip, dst_ip, src_port, dst_port, proto, length, tcp_flags, win_size = pkt

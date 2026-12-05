@@ -240,15 +240,48 @@ def build_smart_log(record) -> SmartLog:
     fingerprint_input = json.dumps(
         canonical_evidence, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+    flow_meta = _json_object(getattr(record, "flow_json", "{}"))
+    source_kind = (
+        "live_stream"
+        if str(getattr(record, "source_file", "") or "") == "live://sniffer"
+        else "uploaded-flow"
+    )
+    source_payload: dict[str, str] = {
+        "kind": source_kind,
+        "profile": profile,
+    }
+    for container in (flow_meta, evidence):
+        if not isinstance(container, dict):
+            continue
+        for str_key in ("src_ip", "dst_ip", "asset_role", "proto"):
+            raw_str = container.get(str_key)
+            if isinstance(raw_str, str) and raw_str.strip() and str_key not in source_payload:
+                source_payload[str_key] = raw_str.strip()[:64]
+        for port_key in ("port", "dst_port", "src_port"):
+            raw_p = container.get(port_key)
+            if raw_p is not None and port_key not in source_payload and str(raw_p).strip():
+                try:
+                    p_val = int(float(str(raw_p).strip()))
+                    if 1 <= p_val <= 65535:
+                        source_payload[port_key] = str(p_val)
+                except (TypeError, ValueError):
+                    pass
+        for num_key in ("physical_residual_score", "actuation_safety_conflict"):
+            if num_key not in source_payload and num_key in container:
+                val = _optional_finite(container.get(num_key))
+                if val is not None:
+                    bounded = max(0.0, val if num_key == "physical_residual_score" else min(1.0, val))
+                    source_payload[num_key] = f"{bounded:.6g}"
+        for bool_key in ("is_ics_ot_port", "is_cps_asset", "emergency_interlock_active"):
+            if bool_key not in source_payload and bool_key in container:
+                source_payload[bool_key] = "true" if _parse_bool_flag(container.get(bool_key)) else "false"
+
     return SmartLog(
         schema_version="smart-log-v2",
         event_id=f"cg-alert-{record.id}",
         alert_id=int(record.id),
         created_at=_finite(record.created_at),
-        source={
-            "kind": "uploaded-flow",
-            "profile": profile,
-        },
+        source=source_payload,
         detection=detection,
         operational_mode=operational.get("operational_mode", "unavailable"),
         artifact_approval_state=str(

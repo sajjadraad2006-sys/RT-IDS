@@ -17,6 +17,19 @@ from typing import Any
 
 import joblib
 import numpy as np
+from scipy.signal import lfilter, lfilter_zi
+
+
+def _causal_ewma(series: np.ndarray, alpha: float) -> np.ndarray:
+    """Causal exponential moving average preserving initial steady state without startup dip."""
+    arr = np.asarray(series, dtype=np.float64)
+    if len(arr) <= 1:
+        return arr.copy()
+    b = np.array([alpha], dtype=np.float64)
+    a = np.array([1.0, -(1.0 - alpha)], dtype=np.float64)
+    zi = lfilter_zi(b, a) * arr[0]
+    out, _ = lfilter(b, a, arr, zi=zi)
+    return out
 
 
 class PhysicalTwinMonitor:
@@ -44,6 +57,10 @@ class PhysicalTwinMonitor:
         self._loo_mad: float = 1.0
         self._loo_ch_med: np.ndarray | None = None
         self._loo_ch_scale: np.ndarray | None = None
+        self._pers_alpha: float = 0.08
+        self._pers_median: float | None = None
+        self._pers_mad: float = 1.0
+        self._pers_p99: float | None = None
         self._res_p99: float = 2.5
         self._env_low: np.ndarray | None = None
         self._env_high: np.ndarray | None = None
@@ -136,6 +153,16 @@ class PhysicalTwinMonitor:
         dyn_z = np.maximum(0.0, (step_err - self._dyn_median) / self._dyn_mad)
         combined = 0.70 * loo_z + 0.30 * dyn_z
         self._res_p99 = max(float(np.percentile(combined, 99.0)), 1.0)
+
+        pers_raw = _causal_ewma(loo_z, self._pers_alpha)
+        self._pers_median = float(np.median(pers_raw))
+        self._pers_mad = max(
+            float(np.median(np.abs(pers_raw - self._pers_median))) * 1.4826,
+            0.25 * float(np.percentile(pers_raw, 90.0)),
+            0.05,
+        )
+        pers_z = np.maximum(0.0, (pers_raw - self._pers_median) / self._pers_mad)
+        self._pers_p99 = max(float(np.percentile(pers_z, 99.5)), 1.0)
 
         # 3. Safe operating envelope per channel
         q_low = np.percentile(X, 0.1, axis=0)
@@ -234,6 +261,11 @@ class PhysicalTwinMonitor:
         combined = 0.70 * loo_z + 0.30 * dyn_z
         # Calibrate benign training p99 to ~2.0 so FormalSafetyVerifier I_5 (2.5) stays plant-invariant
         scaled = 2.0 * combined / max(self._res_p99, 1.0)
+        if self._pers_median is not None and self._pers_p99 is not None and n >= 10:
+            pers_raw = _causal_ewma(loo_z, self._pers_alpha)
+            pers_z = np.maximum(0.0, (pers_raw - self._pers_median) / max(self._pers_mad, 1e-6))
+            pers_scaled = 2.0 * pers_z / max(self._pers_p99, 1.0)
+            scaled = np.maximum(scaled, pers_scaled)
         residuals = np.clip(scaled, 0.0, 1e6).astype(np.float32)
         return residuals, conflicts
 
@@ -279,6 +311,10 @@ class PhysicalTwinMonitor:
                 "loo_mad": self._loo_mad,
                 "loo_ch_med": self._loo_ch_med,
                 "loo_ch_scale": self._loo_ch_scale,
+                "pers_alpha": self._pers_alpha,
+                "pers_median": self._pers_median,
+                "pers_mad": self._pers_mad,
+                "pers_p99": self._pers_p99,
                 "res_p99": self._res_p99,
                 "env_low": self._env_low,
                 "env_high": self._env_high,
@@ -307,6 +343,12 @@ class PhysicalTwinMonitor:
         self._loo_mad = float(data["loo_mad"])
         self._loo_ch_med = data.get("loo_ch_med")
         self._loo_ch_scale = data.get("loo_ch_scale")
+        self._pers_alpha = float(data.get("pers_alpha", 0.08))
+        raw_pm = data.get("pers_median")
+        self._pers_median = float(raw_pm) if raw_pm is not None else None
+        self._pers_mad = float(data.get("pers_mad", 1.0))
+        raw_pp = data.get("pers_p99")
+        self._pers_p99 = float(raw_pp) if raw_pp is not None else None
         self._res_p99 = float(data["res_p99"])
         self._env_low = data["env_low"]
         self._env_high = data["env_high"]

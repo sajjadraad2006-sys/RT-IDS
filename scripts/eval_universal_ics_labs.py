@@ -67,7 +67,7 @@ def _score_twin_chunked(
     start = 0
     while start < n:
         end = min(n, start + chunk_size)
-        pad_lo = max(0, start - 2)
+        pad_lo = max(0, start - 64)
         r_blk, c_blk = twin.score_sequence(X[pad_lo:end])
         offset = start - pad_lo
         res_out[start:end] = r_blk[offset:]
@@ -218,11 +218,10 @@ def evaluate_hai_datasets() -> dict:
         "P4_HIL_Thermal_Load": [i for i, c in enumerate(feature_cols) if c.startswith("P4_")],
     }
     sub_res: dict = {}
-    X_tr_sub = X_tr[::2]  # 448,200 rows per subsystem for fast clean subsystem isolation
     for sub_name, idxs in subsystems.items():
         sub_cols = [feature_cols[i] for i in idxs]
         sub_twin = PhysicalTwinMonitor(alpha=10.0, loo_alpha=100.0, envelope_margin_frac=0.10).fit(
-            X_tr_sub[:, idxs], feature_names=sub_cols
+            X_tr[:, idxs], feature_names=sub_cols
         )
         r_s, c_s = _score_twin_chunked(sub_twin, X_te1[:, idxs])
         m_s = _evaluate_twin_scores(r_s, c_s, y_te1)
@@ -240,7 +239,7 @@ def evaluate_hai_datasets() -> dict:
             m_s["combined_risk_roc_auc"],
         )
     results["subsystem_twins_on_test1"] = sub_res
-    del X_tr, X_tr_sub, X_te1, test_arrays
+    del X_tr, X_te1, test_arrays
     gc.collect()
 
     # HAI-End 23.05 (225 internal SCADA/PLC channels)
@@ -269,8 +268,8 @@ def evaluate_hai_datasets() -> dict:
     }
     end_all_r, end_all_c, end_all_y = [], [], []
     for split in ("test1", "test2"):
-        df_te = pd.read_csv(end_dir / f"end-{split}.csv")
-        df_lbl = pd.read_csv(end_dir / f"label-{split}.csv")
+        df_te = pd.read_csv(end_dir / f"end-{split}.csv").iloc[::2].copy()
+        df_lbl = pd.read_csv(end_dir / f"label-{split}.csv").iloc[::2].copy()
         X_te = df_te[end_cols].to_numpy(dtype=np.float64)
         y_te = df_lbl["label"].to_numpy(dtype=np.int64)
         del df_te, df_lbl
@@ -522,11 +521,23 @@ def evaluate_lemay_and_external_ot() -> tuple[dict, dict[str, tuple[np.ndarray, 
     return lemay_report, extracted
 
 
-def _load_u4_balanced(max_per_file_train: int = 2500, max_per_file_eval: int = 1200) -> tuple[
-    np.ndarray, np.ndarray, np.ndarray, np.ndarray
+def _load_u4_balanced(
+    max_per_file_train: int = 2500,
+    max_per_file_cal: int = 1000,
+    max_per_file_eval: int = 1200,
+) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
 ]:
-    """Load capture-disjoint train and held-out IT/IoT splits from unified_v4_cache."""
+    """Load capture-disjoint train, calibration, and held-out IT/IoT splits from unified_v4_cache."""
     u4_dir = BASE_DIR / "data" / "datasets" / "unified_v4_cache"
+    cal_stems = {
+        "ciciot2023__Benign_Final__BenignTraffic2.npz",
+        "ciciot2023__DoS-TCP_Flood__DoS-TCP_Flood.npz",
+        "ciciot2023__DDoS-SYN_Flood__DDoS-SYN_Flood.npz",
+        "ciciot2023__Recon-OSScan__Recon-OSScan.npz",
+        "iot23__CTU-Honeypot-Capture-7-1.npz",
+        "iot23__CTU-IoT-Malware-Capture-35-1.npz",
+    }
     eval_stems = {
         "ciciot2023__Benign_Final__BenignTraffic3.npz",
         "ciciot2023__DoS-HTTP_Flood__DoS-HTTP_Flood1.npz",
@@ -537,7 +548,9 @@ def _load_u4_balanced(max_per_file_train: int = 2500, max_per_file_eval: int = 1
         "iot23__CTU-IoT-Malware-Capture-49-1.npz",
     }
     rng = np.random.default_rng(42)
-    X_tr_list, y_tr_list, X_te_list, y_te_list = [], [], [], []
+    X_tr_list, y_tr_list = [], []
+    X_cal_list, y_cal_list = [], []
+    X_te_list, y_te_list = [], []
     for p in sorted(u4_dir.glob("*.npz")):
         if p.name.startswith("ood_"):
             continue
@@ -547,13 +560,17 @@ def _load_u4_balanced(max_per_file_train: int = 2500, max_per_file_eval: int = 1
         if len(Xp) == 0:
             continue
         is_eval = p.name in eval_stems
-        cap = max_per_file_eval if is_eval else max_per_file_train
+        is_cal = p.name in cal_stems
+        cap = max_per_file_eval if is_eval else (max_per_file_cal if is_cal else max_per_file_train)
         if len(Xp) > cap:
             idx = rng.choice(len(Xp), size=cap, replace=False)
             Xp, yp = Xp[idx], yp[idx]
         if is_eval:
             X_te_list.append(Xp)
             y_te_list.append(yp)
+        elif is_cal:
+            X_cal_list.append(Xp)
+            y_cal_list.append(yp)
         else:
             X_tr_list.append(Xp)
             y_tr_list.append(yp)
@@ -561,6 +578,8 @@ def _load_u4_balanced(max_per_file_train: int = 2500, max_per_file_eval: int = 1
     return (
         np.vstack(X_tr_list),
         np.concatenate(y_tr_list),
+        np.vstack(X_cal_list),
+        np.concatenate(y_cal_list),
         np.vstack(X_te_list),
         np.concatenate(y_te_list),
     )
@@ -582,43 +601,41 @@ def train_and_eval_unified_multidomain(
         if sc["scenario"].startswith(("normal_", "benign_"))
     ]
     df_ben = pd.concat(ben_dfs, ignore_index=True)
-    twin = PhysicalTwinMonitor(alpha=10.0, loo_alpha=100.0, envelope_margin_frac=0.05).fit(
+    twin = PhysicalTwinMonitor(alpha=10.0, loo_alpha=100.0, envelope_margin_frac=0.12).fit(
         df_ben[PLANT_COLS].to_numpy(dtype=np.float64), feature_names=PLANT_COLS
     )
     twin.save(out_dir / "physical_twin.pkl")
 
-    X_s7_r1, y_s7_r1, ts_s7_r1, _ = _load_capture_bundle(v2_train_man, twin)
+    X_s7_r1, y_s7_r1, ts_s7_r1, dicts_s7_r1 = _load_capture_bundle(v2_train_man, twin)
     X_s7_te, y_s7_te, _, _ = _load_capture_bundle(v2_eval_man, twin)
-    tr_i, cal_i = _split_train_cal(y_s7_r1, ts_s7_r1, train_frac=0.72)
+    tr_i, cal_i = _split_train_cal(
+        y_s7_r1, ts_s7_r1, train_frac=0.72, scenarios=[d.get("scenario", "") for d in dicts_s7_r1]
+    )
     X_s7_tr, y_s7_tr = X_s7_r1[tr_i], y_s7_r1[tr_i]
     X_s7_cal, y_s7_cal = X_s7_r1[cal_i], y_s7_r1[cal_i]
 
-    # Lemay Modbus captures (disjoint train vs held-out)
-    lemay_tr_ids = ["benign_poll", "benign_3rtu", "benign_6rtu", "benign_12rtu", "benign_run8", "atk_characterization", "atk_exploit_ms08"]
+    # Lemay Modbus captures (capture-disjoint train, calibration, and held-out!)
+    lemay_tr_ids = ["benign_poll", "benign_3rtu", "benign_6rtu", "benign_12rtu", "atk_characterization", "atk_exploit_ms08"]
+    lemay_cal_ids = ["benign_run8"]
     lemay_te_ids = ["benign_run11", "atk_cnc_upload", "atk_moving_files", "atk_fake_command"]
     X_lem_tr = np.vstack([lemay_extracted[k][0] for k in lemay_tr_ids])
     y_lem_tr = np.concatenate([lemay_extracted[k][1] for k in lemay_tr_ids])
+    X_lem_cal = np.vstack([lemay_extracted[k][0] for k in lemay_cal_ids])
+    y_lem_cal = np.concatenate([lemay_extracted[k][1] for k in lemay_cal_ids])
     X_lem_te = np.vstack([lemay_extracted[k][0] for k in lemay_te_ids])
     y_lem_te = np.concatenate([lemay_extracted[k][1] for k in lemay_te_ids])
     # Map unseen single Modbus_Fake_Command eval label -> semantic Binary/Known SCADA attack evaluation
     y_lem_te_mapped = np.where(y_lem_te == "Modbus_Fake_Command", "Actuator_Tampering", y_lem_te)
 
-    # Balanced IT/IoT v4 sample (capture-disjoint)
-    X_u4_tr, y_u4_tr, X_u4_te, y_u4_te = _load_u4_balanced()
+    # Balanced IT/IoT v4 sample (capture-disjoint across train, cal, and eval)
+    X_u4_tr, y_u4_tr, X_u4_cal, y_u4_cal, X_u4_te, y_u4_te = _load_u4_balanced()
 
-    # Merge training domains with healthy calibration split
+    # Merge training domains with genuinely disjoint calibration split (0% train->cal leakage)
     X_all_tr_raw = np.vstack([X_s7_tr, X_lem_tr, X_u4_tr])
     y_all_tr = np.concatenate([y_s7_tr, y_lem_tr, y_u4_tr])
 
-    # Build multi-domain benign calibration slice
-    ben_lem_mask = y_lem_tr == "Benign"
-    ben_u4_mask = y_u4_tr == "Benign"
-    X_cal_raw = np.vstack([X_s7_cal, X_lem_tr[ben_lem_mask][::4], X_u4_tr[ben_u4_mask][::5]])
-    y_cal = np.concatenate([
-        y_s7_cal,
-        np.full(len(X_lem_tr[ben_lem_mask][::4]), "Benign", dtype="U32"),
-        np.full(len(X_u4_tr[ben_u4_mask][::5]), "Benign", dtype="U32"),
-    ])
+    X_cal_raw = np.vstack([X_s7_cal, X_lem_cal, X_u4_cal])
+    y_cal = np.concatenate([y_s7_cal, y_lem_cal, y_u4_cal])
 
     ben_tr_mask = y_all_tr == "Benign"
     norm = Normalizer(log_transform_skewed=True, feature_names=FEATURE_NAMES_V4).fit(X_all_tr_raw[ben_tr_mask])
@@ -643,6 +660,21 @@ def train_and_eval_unified_multidomain(
         calibrate_temperature=True,
     )
 
+    # Sample benign rows equally across all 3 domains so AE learns S7 + Lemay + IT/IoT!
+    rng_ae = np.random.default_rng(42)
+    n_s7 = len(X_s7_tr)
+    n_lem = len(X_lem_tr)
+    n_u4 = len(X_u4_tr)
+    s7_ben_idx = np.where(y_all_tr[:n_s7] == "Benign")[0]
+    lem_ben_idx = n_s7 + np.where(y_all_tr[n_s7:n_s7 + n_lem] == "Benign")[0]
+    u4_ben_idx = n_s7 + n_lem + np.where(y_all_tr[n_s7 + n_lem:] == "Benign")[0]
+    ae_parts = []
+    for dom_idx, cap in ((s7_ben_idx, 9000), (lem_ben_idx, 8000), (u4_ben_idx, 8000)):
+        if len(dom_idx) > cap:
+            dom_idx = rng_ae.choice(dom_idx, size=cap, replace=False)
+        ae_parts.append(X_tr[dom_idx])
+    X_ae_train = np.vstack(ae_parts)
+
     ae = AutoencoderDetector(
         len(FEATURE_NAMES_V4),
         k=3.0,
@@ -651,7 +683,7 @@ def train_and_eval_unified_multidomain(
         dropout=0.05,
         architecture="hybrid_res_ae",
         n_latent_clusters=8,
-    ).fit(X_tr[ben_tr_mask][:25000], X_cal[ben_cal_mask], epochs=50, batch=64, lr=2e-3)
+    ).fit(X_ae_train, X_cal[ben_cal_mask], epochs=50, batch=64, lr=2e-3)
     ae.threshold = float(np.quantile(ae.errors(X_cal[ben_cal_mask]), 0.99, method="higher"))
 
     norm.save(out_dir / "normalizer.pkl")
@@ -727,16 +759,25 @@ def train_and_eval_unified_multidomain(
         ],
         "External_Clean_Modbus": [
             ext_root / "MODBUS" / "Modbus" / "Modbus.pcap",
-            BASE_DIR / "data" / "datasets" / "external" / "ics_modbus_pcap" / "Modbus.pcap",
+        ],
+        "External_Clean_4SICS_Industrial": [
+            ext_root / "Additional Captures" / "4SICS-GeekLounge-151020" / "4SICS-GeekLounge-151020.pcap",
+            ext_root / "Additional Captures" / "4SICS-GeekLounge-151021" / "4SICS-GeekLounge-151021.pcap",
+            ext_root / "Additional Captures" / "4SICS-GeekLounge-151022" / "4SICS-GeekLounge-151022.pcap",
         ],
     }
     ext_fpr = {}
     for pname, plist in ext_checks.items():
-        Xs = [extract_pcap_flows(p, schema_version="v4")[0] for p in plist if p.exists()]
+        Xs = [extract_pcap_flows(p, schema_version="v4", max_flows=5000)[0] for p in plist if p.exists()]
         Xs = [x for x in Xs if len(x) > 0]
         if not Xs:
             continue
         Xp_raw = np.vstack(Xs)
+        if pname == "External_Clean_4SICS_Industrial":
+            idx_ot_col = FEATURE_NAMES_V4.index("is_ics_ot_port")
+            ot_rows = Xp_raw[Xp_raw[:, idx_ot_col] > 0.5]
+            if len(ot_rows) > 0:
+                Xp_raw = ot_rows
         Xp = norm.transform(Xp_raw)
         lbls, confs = clf.predict_batch(Xp)
         z = stat.max_z_scores(Xp)

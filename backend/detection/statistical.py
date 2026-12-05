@@ -47,18 +47,23 @@ class StatisticalFilter:
             raise RuntimeError("statistical filter is not fitted")
         z = np.abs((X - self.mean_) / self.std_)
         z = np.nan_to_num(z, nan=0.0, posinf=1e12)
-        # Discrete TCP binary flag features (indices 14-19: syn, ack, rst, fin, psh, urg).
-        # In standard TCP, initiating with SYN or closing with FIN is normal protocol behavior.
-        # Valid binary flag states (<= 1.5) must not cause artificial Gaussian outlier scores (> 2.0).
+        # Discrete TCP binary flag features (indices 14-21) and v4 categorical/cold-start
+        # OT protocol indicators (32=transport_proto_code, 33=dst_port_category,
+        # 40=is_ics_ot_port, 43=ics_func_code_novelty). Discrete state jumps or
+        # first-seen OT session baselines must not cause artificial Gaussian z-spikes.
         DISCRETE_PROTOCOL_INDICES = (14, 15, 16, 17, 18, 19, 20, 21)
+        n_cols = len(z) if z.ndim == 1 else z.shape[1]
+        discrete_indices = DISCRETE_PROTOCOL_INDICES
+        if n_cols >= 44:
+            discrete_indices = DISCRETE_PROTOCOL_INDICES + (32, 33, 40, 43)
         if z.ndim == 1:
-            for idx in DISCRETE_PROTOCOL_INDICES:
+            for idx in discrete_indices:
                 if idx < len(z):
                     z[idx] = min(z[idx], 2.0)
             zero_var = self.std_ <= 1e-9
             z[zero_var] = np.minimum(z[zero_var], 2.0)
         elif z.ndim == 2:
-            for idx in DISCRETE_PROTOCOL_INDICES:
+            for idx in discrete_indices:
                 if idx < z.shape[1]:
                     z[:, idx] = np.minimum(z[:, idx], 2.0)
             zero_var = self.std_ <= 1e-9

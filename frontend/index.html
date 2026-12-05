@@ -32,6 +32,9 @@
           <button class="nav-item" type="button" data-view="cps-safety" id="nav-cps-safety">
             <i data-lucide="cpu"></i><span>CPS / OT Safety (I5)</span>
           </button>
+          <button class="nav-item" type="button" data-view="plc-lab" id="nav-plc-lab">
+            <i data-lucide="shield-alert"></i><span>PLC Lab Demo (ON/OFF)</span>
+          </button>
           <button class="nav-item" type="button" data-view="operations" id="nav-operations">
             <i data-lucide="radio"></i><span>Live Ops &amp; Sniffer</span>
           </button>
@@ -768,6 +771,75 @@
           </div>
         </section>
 
+        <!-- ═══ 5B. LIVE PLC LAB DEMO (MODEL ON vs MODEL OFF) ═══ -->
+        <section class="view" id="view-plc-lab" aria-labelledby="title-plc-lab">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title" id="title-plc-lab">Live PLC Lab &amp; Defense Comparison (Plant B: Pick &amp; Place)</h1>
+              <p class="view-desc">
+                Run controlled cyber-physical scenarios against S7-1500 (<code>192.168.10.20</code>) with CyberGuard 12-Class + Z3 Gate turned <strong>ON</strong> vs <strong>OFF</strong>.
+              </p>
+            </div>
+            <div class="view-actions">
+              <label class="field-inline">
+                <span>PLC IP</span>
+                <input id="lab-plc-ip" class="input mono" type="text" value="192.168.10.20" style="width:140px;">
+              </label>
+              <button class="btn" id="btn-lab-refresh" type="button">Refresh PLC</button>
+              <button class="btn btn-primary" id="btn-lab-restore" type="button">Restore Safe PLC</button>
+            </div>
+          </div>
+
+          <section class="panel">
+            <div class="inline-controls wrap">
+              <label class="check-label" style="font-weight:600; font-size:1.05em;">
+                <input type="checkbox" id="lab-defense-toggle" checked>
+                <span>Enable CyberGuard Model &amp; Z3 Gate</span>
+              </label>
+              <span class="tag mono" id="lab-defense-badge">DEFENSE ON</span>
+              <span class="tag mono" id="lab-run-status">Ready</span>
+            </div>
+            <div class="metric-strip mt-sm">
+              <div class="metric-cell"><span class="metric-label">PLC Connection</span><span class="metric-value mono tabular" id="lab-plc-conn">—</span></div>
+              <div class="metric-cell"><span class="metric-label">FSM Step</span><span class="metric-value mono tabular" id="lab-plc-step">—</span></div>
+              <div class="metric-cell"><span class="metric-label">Part Count</span><span class="metric-value mono tabular" id="lab-plc-count">—</span></div>
+              <div class="metric-cell"><span class="metric-label">Min Wait</span><span class="metric-value mono tabular" id="lab-plc-wait">—</span></div>
+              <div class="metric-cell"><span class="metric-label">Safety Conflict</span><span class="metric-value mono tabular" id="lab-plc-conflict">—</span></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Launch Scenarios (Test Both Model ON &amp; Model OFF)</h2>
+            </div>
+            <div class="inline-controls wrap" style="gap:10px;">
+              <button class="btn" type="button" data-lab-scenario="benign_normal">Normal Operation (Benign)</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="setpoint_manipulation">Setpoint Manipulation</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="actuator_tampering">Actuator Tampering</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="sensor_drift">Sensor Spoof / Drift</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="query_rate_flood">S7 Query Rate Flood</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="portscan">ICS PortScan</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="ddos">DDoS Flood</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="webattack">WebAttack (SQLi/XSS)</button>
+              <button class="btn btn-danger" type="button" data-lab-scenario="bruteforce">BruteForce</button>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Comparison Log (With Model vs Without Model)</h2>
+            </div>
+            <div class="table-scroll tall">
+              <table class="data-table compact">
+                <thead>
+                  <tr><th>Time</th><th>Mode</th><th>Scenario</th><th>Verdict</th><th>Conf</th><th>Z3 Gate</th><th>MITRE</th><th>Latency</th><th>PLC State</th></tr>
+                </thead>
+                <tbody id="lab-results-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
         <!-- ═══ 6. 100-ATTACK & DOCTORAL H-ACD SIMULATOR ═══ -->
         <section class="view" id="view-simulator" aria-labelledby="title-simulator">
           <div class="view-header">
@@ -1128,6 +1200,7 @@
   <script defer src="/js/app.js"></script>
   <script defer src="/js/dashboard.js"></script>
   <script defer src="/js/cps-safety.js"></script>
+  <script defer src="/js/plc-lab.js"></script>
   <script defer src="/js/live-operations.js"></script>
   <script defer src="/js/suricata.js"></script>
   <script defer src="/js/ingest-sim.js"></script>

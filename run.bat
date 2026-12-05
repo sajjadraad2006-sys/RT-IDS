@@ -31,7 +31,9 @@ if "%CG_HOST%"=="" set "CG_HOST=127.0.0.1"
 if "%CG_PORT%"=="" set "CG_PORT=8000"
 set "CG_ENV=development"
 if "%CG_ACTIVE_BUNDLE%"=="" (
-    if exist "%~dp0data\models\candidates\candidate-ics-level-control-v4-v2\artifacts.json" (
+    if exist "%~dp0data\models\candidates\candidate-universal-ics-v4-plus\artifacts.json" (
+        set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-universal-ics-v4-plus"
+    ) else if exist "%~dp0data\models\candidates\candidate-ics-level-control-v4-v2\artifacts.json" (
         set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-ics-level-control-v4-v2"
     ) else if exist "%~dp0data\models\candidates\candidate-unified-cps-v4\artifacts.json" (
         set "CG_ACTIVE_BUNDLE=data/models/candidates/candidate-unified-cps-v4"

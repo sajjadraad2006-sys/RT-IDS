@@ -32,11 +32,11 @@ window.CG = window.CG || {};
     constructor({
       fetchSnapshot,
       applySnapshot,
-      onState = () => {},
+      onState = () => { },
       documentRef = document,
       intervalMs = 4000,
-      setIntervalFn = (fn, ms) => setInterval(fn, ms),
-      clearIntervalFn = (id) => clearInterval(id),
+      setIntervalFn = setInterval,
+      clearIntervalFn = clearInterval,
     }) {
       this.fetchSnapshot = fetchSnapshot;
       this.applySnapshot = applySnapshot;
@@ -119,8 +119,7 @@ window.CG = window.CG || {};
     }
 
     start() {
-      const setTimer = this.setIntervalFn;
-      if (!this.timer) this.timer = setTimer(() => this.tick(), this.intervalMs);
+      if (!this.timer) this.timer = this.setIntervalFn(() => this.tick(), this.intervalMs);
       return this.refresh({ supersede: false });
     }
 
@@ -146,8 +145,7 @@ window.CG = window.CG || {};
     }
 
     suspend() {
-      const clearTimer = this.clearIntervalFn;
-      if (this.timer) clearTimer(this.timer);
+      if (this.timer) this.clearIntervalFn(this.timer);
       this.timer = null;
       if (this.controller) this.controller.abort();
       this.requestSequence += 1;

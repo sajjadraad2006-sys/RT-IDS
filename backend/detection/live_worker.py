@@ -242,6 +242,30 @@ class LiveFlowWorker:
             dst_port = flow_input.get("dst_port")
             proto_val = flow_input.get("proto") or flow_input.get("protocol") or "TCP"
 
+            dp_int = None
+            try:
+                raw_dp = dst_port if dst_port is not None else flow_input.get("Destination Port")
+                if raw_dp is not None and str(raw_dp).strip():
+                    dp_cand = int(float(str(raw_dp).strip()))
+                    if 1 <= dp_cand <= 65535:
+                        dp_int = dp_cand
+            except (TypeError, ValueError):
+                dp_int = None
+
+            from ..safety.formal_verifier import ICS_OT_PORTS
+            is_ot_port = bool(
+                float(flow_input.get("is_ics_ot_port", 0.0) or 0.0) >= 0.5
+                or (dp_int in ICS_OT_PORTS if dp_int is not None else False)
+            )
+            try:
+                phys_res = max(0.0, float(flow_input.get("physical_residual_score", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                phys_res = 0.0
+            try:
+                phys_conf = max(0.0, min(1.0, float(flow_input.get("actuation_safety_conflict", 0.0) or 0.0)))
+            except (TypeError, ValueError):
+                phys_conf = 0.0
+
             alert_id = int(now * 1000) + len(generated_alerts)
             alert_dict = alert.to_dict()
             alert_dict["id"] = alert_id
@@ -255,6 +279,9 @@ class LiveFlowWorker:
             alert_dict["src_port"] = int(src_port) if src_port is not None else None
             alert_dict["dst_port"] = int(dst_port) if dst_port is not None else None
             alert_dict["proto"] = str(proto_val)
+            alert_dict["is_ics_ot_port"] = is_ot_port
+            alert_dict["physical_residual_score"] = phys_res
+            alert_dict["actuation_safety_conflict"] = phys_conf
             generated_alerts.append(alert_dict)
 
             executed_action = "none"
@@ -293,17 +320,29 @@ class LiveFlowWorker:
                         # operator approver (CG_LIVE_APPROVER_ID) distinct from the worker;
                         # dry-run simulation proceeds without dual human approval.
                         approver_id = os.getenv("CG_LIVE_APPROVER_ID", "").strip()
+                        cps_action_params: Dict[str, Any] = {
+                            "reason": f"Real-time autonomous containment for {alert.type} ({alert.confidence * 100:.1f}%)",
+                            "severity": alert.severity,
+                            "confidence": float(alert.confidence or 0.90),
+                            "ttl_seconds": ttl_sec,
+                            "initiator_id": "system:live_flow_worker",
+                            "approver_id": approver_id,
+                            "is_ics_ot_port": is_ot_port,
+                            "physical_residual_score": phys_res,
+                            "actuation_safety_conflict": phys_conf,
+                        }
+                        if dp_int is not None:
+                            cps_action_params["port"] = dp_int
+                        if is_ot_port or phys_res > 0.0 or phys_conf > 0.0:
+                            cps_action_params["asset_role"] = str(flow_input.get("asset_role") or "plc")
+                        for opt_bool in ("emergency_interlock_active", "safe_fallback_verified"):
+                            if opt_bool in flow_input:
+                                cps_action_params[opt_bool] = bool(flow_input.get(opt_bool))
+
                         act_res = default_router.execute_action(
                             action="block_ip",
                             target=src_ip,
-                            params={
-                                "reason": f"Real-time autonomous containment for {alert.type} ({alert.confidence * 100:.1f}%)",
-                                "severity": alert.severity,
-                                "confidence": float(alert.confidence or 0.90),
-                                "ttl_seconds": ttl_sec,
-                                "initiator_id": "system:live_flow_worker",
-                                "approver_id": approver_id,
-                            },
+                            params=cps_action_params,
                             mode=exec_mode,
                         )
                         if act_res.success:
@@ -339,6 +378,9 @@ class LiveFlowWorker:
                 "src_port": src_port,
                 "dst_port": dst_port,
                 "proto": proto_val,
+                "is_ics_ot_port": is_ot_port,
+                "physical_residual_score": phys_res,
+                "actuation_safety_conflict": phys_conf,
                 "executed_action": executed_action,
                 "rollback_token": rollback_token,
             }
@@ -371,6 +413,9 @@ class LiveFlowWorker:
                 "src_port": src_port,
                 "dst_port": dst_port,
                 "proto": proto_val,
+                "is_ics_ot_port": is_ot_port,
+                "physical_residual_score": phys_res,
+                "actuation_safety_conflict": phys_conf,
                 "executed_action": executed_action,
                 "rollback_token": rollback_token,
             }

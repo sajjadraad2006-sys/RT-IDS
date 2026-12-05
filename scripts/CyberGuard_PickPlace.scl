@@ -1,0 +1,270 @@
+DATA_BLOCK "DB_PickPlaceCtrl"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      System_Running : Bool;          // 0.0 Plant run state
+      Override_Actuators : Bool;      // 0.1 Allow Python to inject actuator tampering
+      Override_Sensors : Bool;        // 0.2 Allow Python to inject spoofed sensors
+      Spoof_Item_Entry : Bool;        // 0.3 Spoofed Item at entry
+      Spoof_Item_Detected : Bool;     // 0.4 Spoofed suction item detected
+      Force_Entry_Conv : Bool;        // 0.5 Forced Entry conveyor when Override_Actuators=1
+      Force_Exit_Conv : Bool;         // 0.6 Forced Exit conveyor when Override_Actuators=1
+      Force_Move_X : Bool;            // 0.7 Forced Move X when Override_Actuators=1
+      Force_Move_Z : Bool;            // 1.0 Forced Move Z when Override_Actuators=1
+      Force_Grab : Bool;              // 1.1 Forced Grab when Override_Actuators=1
+      Sensor_Item_Entry : Bool;       // 1.2 Live sensor %I0.0
+      Sensor_Item_Exit : Bool;        // 1.3 Live sensor %I0.1
+      Sensor_Moving_X : Bool;         // 1.4 Live sensor %I0.2
+      Sensor_Moving_Z : Bool;         // 1.5 Live sensor %I0.3
+      Sensor_Item_Detected : Bool;    // 1.6 Live sensor %I0.4
+      Cmd_Entry_Conv : Bool;          // 1.7 Output %Q0.0
+      Cmd_Exit_Conv : Bool;           // 2.0 Output %Q0.1
+      Cmd_Move_X : Bool;              // 2.1 Output %Q0.2
+      Cmd_Move_Z : Bool;              // 2.2 Output %Q0.3
+      Cmd_Grab : Bool;                // 2.3 Output %Q0.4
+      Auto_Mode : Bool;               // 2.4 Selector switch %I1.1
+      Sim_Running : Bool;             // 2.5 Factory I/O Running %I1.2
+      Entry_Sensor_NC : Bool;         // 2.6 Set TRUE if Item at entry is Retroreflective (normally TRUE)
+      Step : Int;                     // 4..5 FSM step (0..8)
+      Min_Wait_ms : Int;              // 6..7 Configurable settle/travel delay (default 450ms)
+      Part_Count : DInt;              // 8..11 Completed pick-and-place cycles (%QD100)
+      Cycle_Elapsed_ms : DInt;        // 12..15 Current cycle duration (ms)
+      Safety_Conflict_Code : DInt;    // 16..19 Non-zero when Z down while X moves or Grab dropped
+   END_VAR
+BEGIN
+   System_Running := FALSE;
+   Override_Actuators := FALSE;
+   Override_Sensors := FALSE;
+   Spoof_Item_Entry := FALSE;
+   Spoof_Item_Detected := FALSE;
+   Min_Wait_ms := 450;
+   Step := 0;
+   Entry_Sensor_NC := FALSE;
+   Part_Count := 0;
+   Cycle_Elapsed_ms := 0;
+   Safety_Conflict_Code := 0;
+END_DATA_BLOCK
+
+FUNCTION_BLOCK "FB_PickPlaceCtrl"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      StepTimer {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      CycleTimer {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      Step_Elapsed : Time;
+      Eff_Entry : Bool;
+      Eff_Exit : Bool;
+      Eff_Moving_X : Bool;
+      Eff_Moving_Z : Bool;
+      Eff_Detected : Bool;
+      Wait_Time : Time;
+      Prev_Step : Int;
+      Timer_In : Bool;
+   END_VAR
+BEGIN
+   // 1. Start / Stop / Emergency-Stop latching (%I0.7 Stop NC, %I1.0 E-Stop NC)
+   IF (NOT %I0.7) OR (NOT %I1.0) THEN
+      "DB_PickPlaceCtrl".System_Running := FALSE;
+   ELSIF %I0.5 OR (%I1.1 AND %I1.2 AND ("DB_PickPlaceCtrl".Step = 0)) THEN
+      "DB_PickPlaceCtrl".System_Running := TRUE;
+   END_IF;
+
+   // Reset button clears counter, step, and fault overrides
+   IF %I0.6 THEN
+      "DB_PickPlaceCtrl".Step := 0;
+      "DB_PickPlaceCtrl".Part_Count := 0;
+      "DB_PickPlaceCtrl".Override_Actuators := FALSE;
+      "DB_PickPlaceCtrl".Override_Sensors := FALSE;
+      "DB_PickPlaceCtrl".Spoof_Item_Entry := FALSE;
+      "DB_PickPlaceCtrl".Spoof_Item_Detected := FALSE;
+      "DB_PickPlaceCtrl".Min_Wait_ms := 450;
+      "DB_PickPlaceCtrl".Safety_Conflict_Code := 0;
+   END_IF;
+
+   // 2. Read Factory I/O sensors
+   "DB_PickPlaceCtrl".Sensor_Item_Entry := %I0.0;
+   "DB_PickPlaceCtrl".Sensor_Item_Exit := %I0.1;
+   "DB_PickPlaceCtrl".Sensor_Moving_X := %I0.2;
+   "DB_PickPlaceCtrl".Sensor_Moving_Z := %I0.3;
+   "DB_PickPlaceCtrl".Sensor_Item_Detected := %I0.4;
+   "DB_PickPlaceCtrl".Auto_Mode := %I1.1;
+   "DB_PickPlaceCtrl".Sim_Running := %I1.2;
+
+   IF "DB_PickPlaceCtrl".Override_Sensors THEN
+      #Eff_Entry := "DB_PickPlaceCtrl".Spoof_Item_Entry;
+      #Eff_Detected := "DB_PickPlaceCtrl".Spoof_Item_Detected;
+   ELSE
+      IF "DB_PickPlaceCtrl".Entry_Sensor_NC THEN
+         #Eff_Entry := NOT %I0.0;
+      ELSE
+         #Eff_Entry := %I0.0;
+      END_IF;
+      #Eff_Detected := %I0.4;
+   END_IF;
+   #Eff_Exit := %I0.1;
+   #Eff_Moving_X := %I0.2;
+   #Eff_Moving_Z := %I0.3;
+
+   IF "DB_PickPlaceCtrl".Min_Wait_ms < 100 THEN
+      #Wait_Time := T#100ms;
+   ELSIF "DB_PickPlaceCtrl".Min_Wait_ms > 5000 THEN
+      #Wait_Time := T#5000ms;
+   ELSE
+      #Wait_Time := INT_TO_TIME("DB_PickPlaceCtrl".Min_Wait_ms);
+   END_IF;
+
+   // Reset step timer whenever Step transitions
+   #Timer_In := "DB_PickPlaceCtrl".System_Running AND ("DB_PickPlaceCtrl".Step = #Prev_Step);
+   #Prev_Step := "DB_PickPlaceCtrl".Step;
+   #StepTimer(IN := #Timer_In, PT := #Wait_Time);
+   #CycleTimer(IN := "DB_PickPlaceCtrl".System_Running AND ("DB_PickPlaceCtrl".Step >= 2), PT := T#60s);
+   "DB_PickPlaceCtrl".Cycle_Elapsed_ms := TIME_TO_DINT(#CycleTimer.ET);
+
+   // 3. Pick & Place Finite State Machine
+   IF NOT "DB_PickPlaceCtrl".System_Running THEN
+      "DB_PickPlaceCtrl".Step := 0;
+      "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+      "DB_PickPlaceCtrl".Cmd_Exit_Conv := FALSE;
+      "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+      "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+      "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+   ELSIF NOT "DB_PickPlaceCtrl".Override_Actuators THEN
+      CASE "DB_PickPlaceCtrl".Step OF
+         0: // Home / Idle -> start bringing item
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := #Eff_Exit;
+            "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_X) AND (NOT #Eff_Moving_Z) THEN
+               "DB_PickPlaceCtrl".Step := 1;
+            END_IF;
+
+         1: // Run Entry conveyor until box arrives at entry sensor
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := NOT #Eff_Entry;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+            IF #Eff_Entry THEN
+               "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+               "DB_PickPlaceCtrl".Step := 2;
+            END_IF;
+
+         2: // Lower Z axis and activate suction grab
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Grab := TRUE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_Z) AND #Eff_Detected THEN
+               "DB_PickPlaceCtrl".Step := 3;
+            END_IF;
+
+         3: // Lift Z axis with item grabbed
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := TRUE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_Z) THEN
+               "DB_PickPlaceCtrl".Step := 4;
+            END_IF;
+
+         4: // Move X axis across to Exit conveyor
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := TRUE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_X) THEN
+               "DB_PickPlaceCtrl".Step := 5;
+            END_IF;
+
+         5: // Lower Z axis onto Exit conveyor while still holding
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Grab := TRUE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_Z) THEN
+               "DB_PickPlaceCtrl".Step := 6;
+            END_IF;
+
+         6: // Release Grab on Exit conveyor before lifting Z
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+            IF #StepTimer.Q THEN
+               "DB_PickPlaceCtrl".Part_Count := "DB_PickPlaceCtrl".Part_Count + 1;
+               "DB_PickPlaceCtrl".Step := 7;
+            END_IF;
+
+         7: // Lift Z axis empty above Exit conveyor
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_Z) THEN
+               "DB_PickPlaceCtrl".Step := 8;
+            END_IF;
+
+         8: // Return X home and clear Exit conveyor
+            "DB_PickPlaceCtrl".Cmd_Entry_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Exit_Conv := TRUE;
+            "DB_PickPlaceCtrl".Cmd_Move_X := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Move_Z := FALSE;
+            "DB_PickPlaceCtrl".Cmd_Grab := FALSE;
+            IF #StepTimer.Q AND (NOT #Eff_Moving_X) THEN
+               "DB_PickPlaceCtrl".Step := 1;
+            END_IF;
+      END_CASE;
+   ELSE
+      // Override_Actuators=TRUE: allow external S7 writes (Cyber-Physical attack injection)
+      "DB_PickPlaceCtrl".Cmd_Entry_Conv := "DB_PickPlaceCtrl".Force_Entry_Conv;
+      "DB_PickPlaceCtrl".Cmd_Exit_Conv := "DB_PickPlaceCtrl".Force_Exit_Conv;
+      "DB_PickPlaceCtrl".Cmd_Move_X := "DB_PickPlaceCtrl".Force_Move_X;
+      "DB_PickPlaceCtrl".Cmd_Move_Z := "DB_PickPlaceCtrl".Force_Move_Z;
+      "DB_PickPlaceCtrl".Cmd_Grab := "DB_PickPlaceCtrl".Force_Grab;
+   END_IF;
+
+   // Safety conflict diagnostic (Z down during X motion, or dropped grab during X motion)
+   IF "DB_PickPlaceCtrl".Cmd_Move_Z AND #Eff_Moving_X THEN
+      "DB_PickPlaceCtrl".Safety_Conflict_Code := 1;
+   ELSIF (#Eff_Moving_X OR "DB_PickPlaceCtrl".Step = 4) AND (NOT "DB_PickPlaceCtrl".Cmd_Grab) THEN
+      "DB_PickPlaceCtrl".Safety_Conflict_Code := 2;
+   ELSE
+      "DB_PickPlaceCtrl".Safety_Conflict_Code := 0;
+   END_IF;
+
+   // 4. Write Factory I/O outputs and lights
+   %Q0.0 := "DB_PickPlaceCtrl".Cmd_Entry_Conv;
+   %Q0.1 := "DB_PickPlaceCtrl".Cmd_Exit_Conv;
+   %Q0.2 := "DB_PickPlaceCtrl".Cmd_Move_X;
+   %Q0.3 := "DB_PickPlaceCtrl".Cmd_Move_Z;
+   %Q0.4 := "DB_PickPlaceCtrl".Cmd_Grab;
+   %Q0.5 := "DB_PickPlaceCtrl".System_Running;
+   %Q0.6 := %I0.6;
+   %Q0.7 := NOT "DB_PickPlaceCtrl".System_Running;
+   %QD100 := DINT_TO_DWORD("DB_PickPlaceCtrl".Part_Count);
+END_FUNCTION_BLOCK
+
+DATA_BLOCK "FB_PickPlaceCtrl_DB"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_PickPlaceCtrl"
+BEGIN
+END_DATA_BLOCK
+
+ORGANIZATION_BLOCK "Main"
+TITLE = "Main Program Sweep (Cycle)"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+BEGIN
+   "FB_PickPlaceCtrl_DB"();
+END_ORGANIZATION_BLOCK

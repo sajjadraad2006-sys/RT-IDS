@@ -138,16 +138,34 @@ def _load_capture_bundle(
     return X_all, y_all, ts_all, meta_dicts
 
 
-def _split_train_cal(y: np.ndarray, ts_ns: np.ndarray, train_frac: float = 0.72) -> tuple[np.ndarray, np.ndarray]:
-    """Chronological per-class split into Train and Calibration indices."""
+def _split_train_cal(
+    y: np.ndarray,
+    ts_ns: np.ndarray,
+    train_frac: float = 0.72,
+    scenarios: list[str] | np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Chronological per-class (and optional per-scenario) split into Train and Calibration indices."""
     tr_idx: list[int] = []
     cal_idx: list[int] = []
-    for cls in sorted(set(y.tolist())):
-        cls_idx = np.where(y == cls)[0]
-        cls_order = cls_idx[np.argsort(ts_ns[cls_idx], kind="mergesort")]
-        cut = max(1, min(len(cls_order) - 1, int(round(len(cls_order) * train_frac))))
-        tr_idx.extend(cls_order[:cut].tolist())
-        cal_idx.extend(cls_order[cut:].tolist())
+    if scenarios is not None and len(scenarios) == len(y):
+        sc_arr = np.asarray(scenarios)
+        for cls in sorted(set(y.tolist())):
+            for sc_name in sorted(set(sc_arr[y == cls].tolist())):
+                grp_idx = np.where((y == cls) & (sc_arr == sc_name))[0]
+                if len(grp_idx) < 2:
+                    tr_idx.extend(grp_idx.tolist())
+                    continue
+                grp_order = grp_idx[np.argsort(ts_ns[grp_idx], kind="mergesort")]
+                cut = max(1, min(len(grp_order) - 1, int(round(len(grp_order) * train_frac))))
+                tr_idx.extend(grp_order[:cut].tolist())
+                cal_idx.extend(grp_order[cut:].tolist())
+    else:
+        for cls in sorted(set(y.tolist())):
+            cls_idx = np.where(y == cls)[0]
+            cls_order = cls_idx[np.argsort(ts_ns[cls_idx], kind="mergesort")]
+            cut = max(1, min(len(cls_order) - 1, int(round(len(cls_order) * train_frac))))
+            tr_idx.extend(cls_order[:cut].tolist())
+            cal_idx.extend(cls_order[cut:].tolist())
     return np.sort(np.asarray(tr_idx, dtype=np.int64)), np.sort(np.asarray(cal_idx, dtype=np.int64))
 
 
@@ -426,7 +444,12 @@ def main() -> None:
     X_r1, y_r1, ts_r1, _dicts_r1 = _load_capture_bundle(args.train_manifest, twin)
     X_r2, y_r2, ts_r2, _dicts_r2 = _load_capture_bundle(args.eval_manifest, twin)
 
-    tr_idx, cal_idx = _split_train_cal(y_r1, ts_r1, train_frac=0.72)
+    tr_idx, cal_idx = _split_train_cal(
+        y_r1,
+        ts_r1,
+        train_frac=0.72,
+        scenarios=[d.get("scenario", "") for d in _dicts_r1],
+    )
     X_tr, y_tr, ts_tr = X_r1[tr_idx], y_r1[tr_idx], ts_r1[tr_idx]
     X_cal, y_cal, ts_cal = X_r1[cal_idx], y_r1[cal_idx], ts_r1[cal_idx]
 
