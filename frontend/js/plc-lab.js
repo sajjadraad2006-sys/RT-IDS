@@ -74,9 +74,11 @@
           : '<span class="tag mono text-danger">MODEL OFF</span>';
         const verdictClass = res.detected ? "text-danger" : (res.defense_enabled ? "text-ok" : "text-warn");
         const confTxt = res.confidence ? `${(res.confidence * 100).toFixed(1)}%` : "—";
-        const effectTxt = res.plc_effect?.executed_on_live_plc
-          ? `Live PLC (${res.plc_effect.auto_restored ? "Auto-Restored" : "Impacted"})`
-          : "Replay Flow";
+        const effectTxt = res.plc_effect?.blocked_inline
+          ? "Blocked Inline (PLC Safe)"
+          : (res.plc_effect?.executed_on_live_plc
+            ? `Live PLC (${res.plc_effect.auto_restored ? "Auto-Restored" : "Impacted"})`
+            : "Replay Flow");
         tr.innerHTML = `
           <td class="mono">${new Date().toLocaleTimeString()}</td>
           <td>${modeHtml}</td>
