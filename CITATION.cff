@@ -15,7 +15,7 @@ authors:
     affiliation: "University of Basrah, College of Engineering, Department of Mechatronics Engineering"
 date-released: 2026-09-06
 repository-code: "https://github.com/sajjadraad2006-sys/RT-IDS"
-license: "MIT"
+license: "Apache-2.0"
 keywords:
   - "intrusion-detection"
   - "network-security"

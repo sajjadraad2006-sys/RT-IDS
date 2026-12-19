@@ -213,4 +213,4 @@ python -m bandit -r backend cyberguard -x "*/tests/*" -f txt
 
 ## Authors & License
 
-Developed at the **Department of Mechatronics Engineering, College of Engineering, University of Basrah** by **Sajjad Raad Abdul-Sahib**, **Haidar Dhafir Talib**, and **Sajjad Laith Abdul-Amir** ([`CITATION.cff`](CITATION.cff)). Released under the MIT License ([`LICENSE`](LICENSE)).
+Developed at the **Department of Mechatronics Engineering, College of Engineering, University of Basrah** by **Sajjad Raad Abdul-Sahib**, **Haidar Dhafir Talib**, and **Sajjad Laith Abdul-Amir** ([`CITATION.cff`](CITATION.cff)), based on baseline research by **Zainab Salem Aziz** (University of Basra). Released under the Apache License 2.0 ([`LICENSE`](LICENSE)).
