@@ -7,7 +7,7 @@
 [![Suricata](https://img.shields.io/badge/Suricata-EVE%20Bridge-D73A49?logo=suricata&logoColor=white)](https://suricata.io/)
 [![MITRE ATT&CK](https://img.shields.io/badge/MITRE-ATT%26CK%20v19-B22222)](https://attack.mitre.org/)
 [![Tests](https://img.shields.io/badge/Tests-558%2B%20Passed-brightgreen)](tests/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **CyberGuard** is an industrial-grade, hybrid **Real-Time Network Intrusion Detection System (RT-IDS)** and defensive containment engine developed at the **University of Basrah, College of Engineering, Department of Mechatronics Engineering**. It integrates high-throughput packet flow extraction, hardware-accelerated machine learning (NVIDIA CUDA), deep unsupervised anomaly detection, signature-based EVE telemetry, and guarded multi-actuator containment into a deterministic defensive pipeline.
 
@@ -186,4 +186,4 @@ CyberGuard/
   1. **Haidar Dhafir Talib** (حيدر ظافر طالب)
   2. **Sajjad Raad Abdul-Sahib** (سجاد رعد عبد الصاحب)
   3. **Sajjad Laith Abdul-Amir** (سجاد ليث عبد الامير)
-* **License:** [MIT License](LICENSE)
+* **License:** [Apache License 2.0](LICENSE) (based on baseline research by Zainab Salem Aziz, University of Basra)
