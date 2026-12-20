@@ -44,7 +44,7 @@ from scripts.collect_plant_d_warehouse import (
 
 router = APIRouter(prefix="/api/plc-lab", tags=["plc-lab"])
 
-MODEL_DIR = BASE_DIR / "data" / "models" / "candidates" / "candidate-universal-ics-v8"
+MODEL_DIR = BASE_DIR / "data" / "models" / "candidates" / "candidate-universal-ics-v9"
 PLANT_A_CACHE = BASE_DIR / "data" / "datasets" / "ics_level_control_v2" / "caches" / "ics_heldout_v4.npz"
 PLANT_B_DIR = BASE_DIR / "data" / "datasets" / "ics_plant_b_pickplace"
 PLANT_C_DIR = BASE_DIR / "data" / "datasets" / "ics_plant_c_sorting"
