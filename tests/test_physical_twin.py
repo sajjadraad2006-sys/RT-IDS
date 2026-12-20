@@ -98,3 +98,37 @@ def test_physical_twin_cross_plant_scaling_high_dim_and_soft_conflict(tmp_path):
     r_l, c_l = twin_loaded.score_sequence(X_valve)
     np.testing.assert_allclose(r_l, res_valve)
     np.testing.assert_allclose(c_l, conf_valve)
+
+
+def test_physical_twin_generic_plc_pairs_and_slow_ramp():
+    """Auto-detects generic cmd/fb & _cmd/_pos pairs across conveyors, tanks, and boilers."""
+    rng = np.random.default_rng(42)
+    n = 400
+    t = np.linspace(0, 40, n)
+    conv_cmd = 60.0 + 15.0 * np.sin(t)
+    conv_fb = conv_cmd + rng.normal(0, 0.2, size=n)
+    heater_cmd = 40.0 + 10.0 * np.cos(t * 0.7)
+    heater_pos = heater_cmd + rng.normal(0, 0.2, size=n)
+    temp = 1.8 * heater_pos + rng.normal(0, 0.3, size=n)
+    cols = ["cmd_conveyor", "fb_conveyor", "boiler_heater_cmd", "boiler_heater_pos", "boiler_temp"]
+    X_ben = np.column_stack([conv_cmd, conv_fb, heater_cmd, heater_pos, temp])
+
+    twin = PhysicalTwinMonitor().fit(X_ben, feature_names=cols)
+    assert (0, 1) in twin._cmd_pos_pairs
+    assert (2, 3) in twin._cmd_pos_pairs
+
+    res_ok, conf_ok = twin.score_sequence(X_ben)
+    assert float(np.percentile(res_ok[25:], 99.0)) <= 2.35
+    assert float(np.percentile(conf_ok, 99.0)) < 0.05
+
+    # Inject a very slow sensor bias drift (+1.0 deg on boiler_temp) + actuator mismatch
+    X_drift = X_ben[:160].copy()
+    X_drift[40:, 4] += np.linspace(0.0, 2.5, 120)
+    res_d, _ = twin.score_sequence(X_drift)
+    assert float(res_d[100:].max()) >= 2.5
+
+    X_jam = X_ben[:40].copy()
+    X_jam[20:, 0] = 85.0
+    X_jam[20:, 1] = 0.0
+    _, conf_jam = twin.score_sequence(X_jam)
+    assert float(conf_jam[20:].max()) >= 0.5

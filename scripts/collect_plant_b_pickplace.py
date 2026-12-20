@@ -44,6 +44,10 @@ from backend.detection.router import route_signals
 from backend.detection.statistical import StatisticalFilter
 from backend.safety.physical_twin import PhysicalTwinMonitor
 from scripts.collect_ics_dataset import S7Client
+from scripts.collect_plant_d_warehouse import read_db_bytes, write_db_bytes
+
+DB_PICKPLACE_BYTES = 20
+_PICKPLACE_CANDIDATE_DBS = (1, 3, 2, 4, 5, 6)
 
 OUT_DIR = BASE_DIR / "data" / "datasets" / "ics_plant_b_pickplace"
 MODEL_DIR = BASE_DIR / "data" / "models" / "candidates" / "candidate-universal-ics-v4-plus"
@@ -76,27 +80,16 @@ class PickPlaceSnap:
     part_count: int
     cycle_elapsed_ms: int
     safety_conflict: int
+    db_num: int = 1
 
 
-def read_pickplace_db1(cli: S7Client) -> PickPlaceSnap:
-    with cli._lock:
-        if cli._sock is None:
-            cli.connect()
-        seq = cli._next_seq()
-        param = (
-            bytes([0x04, 0x01, 0x12, 0x0A, 0x10, 0x02])
-            + struct.pack(">HH", 20, 1)
-            + bytes([0x84, 0x00, 0x00, 0x00])
-        )
-        s7 = struct.pack(">BBHHHH", 0x32, 0x01, 0, seq, len(param), 0)
-        tpkt = struct.pack(">BBH", 0x03, 0, 7 + len(s7) + len(param)) + bytes([0x02, 0xF0, 0x80])
-        cli._sock.sendall(tpkt + s7 + param)
-        resp = cli._recv_tpkt(cli._sock)
-        ts = time.time()
-    d = resp[25:45]
-    b0, b1, b2, _, step, min_w, cnt, cyc, conf = struct.unpack(">BBBBhhiii", d)
+def unpack_pickplace_db(raw: bytes, ts: float | None = None, db_num: int = 1) -> PickPlaceSnap:
+    """Decode 20-byte non-optimized ``DB_PickPlaceCtrl`` payload."""
+    if len(raw) < DB_PICKPLACE_BYTES:
+        raise ValueError(f"Expected >= {DB_PICKPLACE_BYTES} bytes for DB_PickPlaceCtrl, got {len(raw)}")
+    b0, b1, b2, _, step, min_w, cnt, cyc, conf = struct.unpack(">BBBBhhiii", raw[:DB_PICKPLACE_BYTES])
     return PickPlaceSnap(
-        ts=ts,
+        ts=float(ts if ts is not None else time.time()),
         system_running=bool(b0 & 0x01),
         override_actuators=bool(b0 & 0x02),
         override_sensors=bool(b0 & 0x04),
@@ -115,12 +108,53 @@ def read_pickplace_db1(cli: S7Client) -> PickPlaceSnap:
         part_count=int(cnt),
         cycle_elapsed_ms=int(cyc),
         safety_conflict=int(conf),
+        db_num=int(db_num),
     )
 
 
-def restore_pickplace(cli: S7Client) -> None:
-    cli.write_db1_bytes(0, bytes([0x01, 0x00]))  # System_Running=1, overrides=0
-    cli.write_db1_bytes(6, struct.pack(">h", 450))
+def resolve_pickplace_db(
+    cli: S7Client, candidates: tuple[int, ...] = _PICKPLACE_CANDIDATE_DBS
+) -> int:
+    """Auto-detect which DB number hosts the 20-byte ``DB_PickPlaceCtrl`` block."""
+    cached = getattr(cli, "_pickplace_db_num", None)
+    if isinstance(cached, int):
+        return cached
+    fallback_db: int | None = None
+    for db in candidates:
+        ret20, raw20 = read_db_bytes(cli, db, DB_PICKPLACE_BYTES)
+        if ret20 != 0xFF or len(raw20) < DB_PICKPLACE_BYTES:
+            continue
+        ret21, _ = read_db_bytes(cli, db, DB_PICKPLACE_BYTES + 1)
+        if ret21 != 0xFF:
+            setattr(cli, "_pickplace_db_num", db)
+            return db
+        if fallback_db is None:
+            fallback_db = db
+    if fallback_db is not None:
+        setattr(cli, "_pickplace_db_num", fallback_db)
+        return fallback_db
+    raise RuntimeError("Could not locate 20-byte DB_PickPlaceCtrl on PLC (checked DBs 1,3,2,4,5,6)")
+
+
+def read_pickplace_db(cli: S7Client, db_num: int | None = None) -> PickPlaceSnap:
+    """Read 20 bytes from Plant B (``DB_PickPlaceCtrl``) over S7comm."""
+    db = resolve_pickplace_db(cli) if db_num is None else int(db_num)
+    ret, raw = read_db_bytes(cli, db, DB_PICKPLACE_BYTES)
+    if ret != 0xFF or len(raw) < DB_PICKPLACE_BYTES:
+        raise RuntimeError(f"S7 Read DB{db} failed (code={ret:#x}, len={len(raw)})")
+    return unpack_pickplace_db(raw, ts=time.time(), db_num=db)
+
+
+def read_pickplace_db1(cli: S7Client) -> PickPlaceSnap:
+    """Read ``DB_PickPlaceCtrl`` using DB auto-detection (backward-compatible alias)."""
+    return read_pickplace_db(cli)
+
+
+def restore_pickplace(cli: S7Client, db_num: int | None = None) -> int:
+    db = resolve_pickplace_db(cli) if db_num is None else int(db_num)
+    write_db_bytes(cli, db, 0, bytes([0x01, 0x00]))  # System_Running=1, overrides=0
+    write_db_bytes(cli, db, 6, struct.pack(">h", 450))
+    return db
 
 
 def run_capture(

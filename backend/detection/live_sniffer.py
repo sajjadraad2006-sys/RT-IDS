@@ -34,10 +34,45 @@ _MODBUS_READ_FCS = frozenset({0x01, 0x02, 0x03, 0x04, 0x07, 0x0B, 0x0C, 0x11, 0x
 _MODBUS_WRITE_FCS = frozenset({0x05, 0x06, 0x08, 0x0F, 0x10, 0x15, 0x16, 0x17, 0x2B})
 _DNP3_READ_FCS = frozenset({0x01, 0x16, 0x17})
 _DNP3_WRITE_FCS = frozenset({0x02, 0x03, 0x04, 0x05, 0x06, 0x0D, 0x0E, 0x0F, 0x10, 0x12, 0x13, 0x14, 0x15})
+_S7_READ_FCS = frozenset({0x04, 0x1D, 0x1E, 0x1F})
+_S7_WRITE_FCS = frozenset({0x05, 0x1A, 0x1B, 0x1C, 0x28, 0x29})  # write var, download block, PI-service, stop
 _S7PLUS_READ_FCS = frozenset({0x04BB, 0x0524, 0x054C, 0x0586})
 _S7PLUS_WRITE_FCS = frozenset({0x04CA, 0x04D4, 0x04F2, 0x0542, 0x056B})
 _ENIP_KNOWN_CMDS = frozenset({0x0001, 0x0004, 0x0063, 0x0064, 0x0065, 0x0066, 0x006F, 0x0070})
+_ENIP_DISCOVERY_CMDS = frozenset({0x0004, 0x0063, 0x0064})
+_CIP_READ_SVCS = frozenset({0x01, 0x03, 0x0E, 0x4C, 0x52})
+_CIP_WRITE_SVCS = frozenset({0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x4D, 0x4E, 0x53, 0x5B, 0x5C})
+_IEC104_READ_TYPES = frozenset({*range(1, 45), 70, 100, 101, 102})
+_IEC104_WRITE_TYPES = frozenset({*range(45, 52), *range(58, 65), 103, 105, 107, 110, 111, 112, 113})
+_BACNET_READ_SVCS = frozenset({0x0C, 0x0E})
+_BACNET_WRITE_SVCS = frozenset({0x0F, 0x10, 0x11, 0x14})
+_FINS_READ_CMDS = frozenset({0x0101, 0x0501, 0x0601})
+_FINS_WRITE_CMDS = frozenset({0x0102, 0x0104, 0x0401, 0x0402, 0x2301, 0x2302})
 _OPCUA_MSG_TYPES = (b"HEL", b"ACK", b"ERR", b"OPN", b"CLO", b"MSG")
+
+
+def _parse_enip_cip_service(payload: bytes) -> int | None:
+    """Extract CIP service ID from EtherNet/IP SendRRData/SendUnitData CPF items."""
+    if len(payload) < 36:
+        return None
+    item_count = int.from_bytes(payload[30:32], "little")
+    if item_count <= 0 or item_count > 16:
+        return None
+    off = 32
+    for _ in range(item_count):
+        if off + 4 > len(payload):
+            break
+        type_id = int.from_bytes(payload[off : off + 2], "little")
+        item_len = int.from_bytes(payload[off + 2 : off + 4], "little")
+        data_off = off + 4
+        if data_off + item_len > len(payload):
+            break
+        if type_id == 0x00B2 and item_len >= 1:  # Unconnected Data Item
+            return payload[data_off] & 0x7F
+        if type_id == 0x00B1 and item_len >= 3:  # Connected Data Item (2-byte seq + CIP)
+            return payload[data_off + 2] & 0x7F
+        off = data_off + item_len
+    return None
 
 
 def parse_ot_payload(src_port: int, dst_port: int, payload: bytes) -> tuple[int | None, bool, bool]:
@@ -66,19 +101,57 @@ def parse_ot_payload(src_port: int, dst_port: int, payload: bytes) -> tuple[int 
                 fc = payload[21]
             else:
                 fc = payload[17]
-            return fc, (fc == 0x04), (fc in (0x05, 0x28, 0x29))
+            return fc, (fc in _S7_READ_FCS), (fc in _S7_WRITE_FCS)
         if proto_id == 0x72:
             fc = int.from_bytes(payload[14:16], "big")
             return fc, (fc in _S7PLUS_READ_FCS), (fc in _S7PLUS_WRITE_FCS)
+    # IEC 60870-5-104 (port 2404): APCI start byte 0x68 + APDU length + control fields
+    if 2404 in ports and len(payload) >= 6 and payload[0] == 0x68 and payload[1] >= 4:
+        ctrl0 = payload[2]
+        if (ctrl0 & 0x01) == 0 and len(payload) >= 7:  # I-frame with ASDU Type ID
+            type_id = payload[6]
+            return type_id, (type_id in _IEC104_READ_TYPES), (type_id in _IEC104_WRITE_TYPES)
+        if (ctrl0 & 0x03) == 0x03:  # U-frame (STARTDT/STOPDT/TESTFR)
+            return (0x100 | ctrl0), False, False
+        return (0x200 | (ctrl0 & 0x03)), False, False
     # OPC UA TCP binary transport (port 4840): 3-byte chunk header (HEL/ACK/ERR/OPN/CLO/MSG)
     if 4840 in ports and len(payload) >= 8 and payload[0:3] in _OPCUA_MSG_TYPES:
         fc = int.from_bytes(payload[0:3], "big")
         return fc, False, False
-    # EtherNet/IP (port 44818): 24-byte encapsulation header with LE command
+    # EtherNet/IP (port 44818): 24-byte encapsulation header + optional CIP service parse
     if 44818 in ports and len(payload) >= 24:
         cmd = int.from_bytes(payload[0:2], "little")
         if cmd in _ENIP_KNOWN_CMDS:
-            return cmd, False, False
+            if cmd in (0x006F, 0x0070):
+                cip_svc = _parse_enip_cip_service(payload)
+                if cip_svc is not None:
+                    return (0x1000 | cip_svc), (cip_svc in _CIP_READ_SVCS), (cip_svc in _CIP_WRITE_SVCS)
+            return cmd, (cmd in _ENIP_DISCOVERY_CMDS), False
+    # BACnet/IP (port 47808): BVLC 0x81 header -> NPDU -> APDU Confirmed Request
+    if 47808 in ports and len(payload) >= 10 and payload[0] == 0x81:
+        bvlc_func = payload[1]
+        if bvlc_func in (0x0A, 0x0B):  # Original-Unicast / Original-Broadcast-NPDU
+            npdu_ctrl = payload[5]
+            apdu_off = 6
+            if npdu_ctrl & 0x20:  # DNET present
+                if apdu_off + 3 > len(payload):
+                    return None, False, False
+                dlen = payload[apdu_off + 2]
+                apdu_off += 3 + dlen
+            if npdu_ctrl & 0x08:  # SNET present
+                if apdu_off + 3 > len(payload):
+                    return None, False, False
+                slen = payload[apdu_off + 2]
+                apdu_off += 3 + slen
+            if npdu_ctrl & 0x20:  # Hop count
+                apdu_off += 1
+            if apdu_off + 4 <= len(payload) and (payload[apdu_off] & 0xF0) == 0x00:
+                svc = payload[apdu_off + 3]
+                return svc, (svc in _BACNET_READ_SVCS), (svc in _BACNET_WRITE_SVCS)
+    # Omron FINS/TCP (port 9600): "FINS" magic + 16-byte TCP header + 10-byte FINS header + MRC/SRC
+    if 9600 in ports and len(payload) >= 28 and payload[0:4] == b"FINS":
+        cmd = int.from_bytes(payload[26:28], "big")
+        return cmd, (cmd in _FINS_READ_CMDS), (cmd in _FINS_WRITE_CMDS)
     # MQTT (port 1883 / 8883)
     if (1883 in ports or 8883 in ports) and len(payload) >= 2:
         pkt_type = (payload[0] >> 4) & 0x0F

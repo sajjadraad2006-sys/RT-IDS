@@ -86,13 +86,13 @@ class S7DB1Reader:
             raise ConnectionError("Malformed TPKT header")
         return hdr + self._recv_exact(sock, total - 4)
 
-    def read_db1(self) -> dict[str, Any]:
+    def read_db_bytes(self, db_num: int, n_bytes: int) -> tuple[int, bytes]:
+        """Read ``n_bytes`` starting at offset 0 of ``DB<db_num>``."""
         if self._sock is None:
             self.connect()
         assert self._sock is not None
         self._seq = (self._seq + 1) & 0xFFFF or 1
-        # S7 Read Var item (12 bytes): [12 0A 10 02 <len:H> <db:H> 84 <addr3>]
-        s7_item = struct.pack(">BBBBHHB", 0x12, 0x0A, 0x10, 0x02, DB1_TOTAL_BYTES, 1, 0x84) + b"\x00\x00\x00"
+        s7_item = struct.pack(">BBBBHHB", 0x12, 0x0A, 0x10, 0x02, int(n_bytes), int(db_num), 0x84) + b"\x00\x00\x00"
         s7_param = struct.pack(">BB", 0x04, 0x01) + s7_item
         s7_hdr = struct.pack(">BBHHHH", 0x32, 0x01, 0x0000, self._seq, len(s7_param), 0)
         cotp_dt = b"\x02\xf0\x80"
@@ -100,11 +100,46 @@ class S7DB1Reader:
         pkt = struct.pack(">BBH", 0x03, 0x00, 4 + len(pdu)) + pdu
         self._sock.sendall(pkt)
         resp = self._recv_tpkt(self._sock)
-        if len(resp) < 25 or resp[21] != 0xFF:
-            raise RuntimeError("Invalid S7 DB1 read response")
-        raw = resp[25 : 25 + DB1_TOTAL_BYTES]
-        if len(raw) < DB1_TOTAL_BYTES:
-            raise RuntimeError("Truncated S7 DB1 payload")
+        if len(resp) < 22:
+            return -1, b""
+        ret_code = resp[21]
+        if ret_code != 0xFF:
+            return ret_code, b""
+        return ret_code, resp[25 : 25 + int(n_bytes)]
+
+    def _resolve_exact_db(self, attr_name: str, n_bytes: int, candidates: tuple[int, ...]) -> int:
+        """Auto-detect which DB number hosts an unoptimized block of exact ``n_bytes`` length."""
+        cached = getattr(self, attr_name, None)
+        if isinstance(cached, int):
+            return cached
+        fallback_db: int | None = None
+        for db in candidates:
+            ret, raw = self.read_db_bytes(db, n_bytes)
+            if ret != 0xFF or len(raw) < n_bytes:
+                continue
+            ret_next, _ = self.read_db_bytes(db, n_bytes + 1)
+            if ret_next != 0xFF:
+                setattr(self, attr_name, db)
+                return db
+            if fallback_db is None:
+                fallback_db = db
+        if fallback_db is not None:
+            setattr(self, attr_name, fallback_db)
+            return fallback_db
+        raise RuntimeError(f"Could not locate {n_bytes}-byte DB on PLC")
+
+    def resolve_warehouse_db(self, candidates: tuple[int, ...] = (3, 1, 2, 4, 5, 6)) -> int:
+        """Auto-detect which DB number hosts the 36-byte ``DB_WarehouseCtrl`` block."""
+        return self._resolve_exact_db("_warehouse_db_num", 36, candidates)
+
+    def resolve_pickplace_db(self, candidates: tuple[int, ...] = (1, 3, 2, 4, 5, 6)) -> int:
+        """Auto-detect which DB number hosts the 20-byte ``DB_PickPlaceCtrl`` block."""
+        return self._resolve_exact_db("_pickplace_db_num", 20, candidates)
+
+    def read_db1(self) -> dict[str, Any]:
+        ret, raw = self.read_db_bytes(1, DB1_TOTAL_BYTES)
+        if ret != 0xFF or len(raw) < DB1_TOTAL_BYTES:
+            raise RuntimeError("Invalid or truncated S7 DB1 read response")
         flags = raw[OFF_FLAGS]
         return {
             "Level": float(struct.unpack(">f", raw[OFF_LEVEL_V : OFF_LEVEL_V + 4])[0]),
@@ -117,6 +152,105 @@ class S7DB1Reader:
             "Override_Valves": bool(flags & 0x04),
         }
 
+    def read_plant(self, plant: str = "levelcontrol") -> dict[str, Any]:
+        """Read normalized telemetry dict + twin feature vector for ``plant``."""
+        p = str(plant or "levelcontrol").strip().lower()
+        if p == "levelcontrol":
+            snap = self.read_db1()
+            snap["plant"] = "levelcontrol"
+            snap["safety_conflict"] = 0.0
+            snap["twin_row"] = [
+                snap["Level"], snap["Flow"], snap["Fill_Valve"], snap["Discharge_Valve"], snap["Setpoint"]
+            ]
+            return snap
+        if p == "pickplace":
+            db_num = self.resolve_pickplace_db()
+            ret, raw = self.read_db_bytes(db_num, 20)
+            if ret != 0xFF or len(raw) < 20:
+                raise RuntimeError(f"Invalid PickPlace DB{db_num} response")
+            b0, b1, b2, _, step, min_w, cnt, cyc, conf = struct.unpack(">BBBBhhiii", raw[:20])
+            row = [
+                float(step), float(cyc), float(min_w),
+                float(int(bool(b1 & 0x80))), float(int(bool(b2 & 0x01))),
+                float(int(bool(b2 & 0x02))), float(int(bool(b2 & 0x04))), float(int(bool(b2 & 0x08))),
+            ]
+            return {
+                "plant": "pickplace",
+                "db_num": int(db_num),
+                "System_Running": bool(b0 & 0x01),
+                "step": int(step),
+                "min_wait_ms": int(min_w),
+                "part_count": int(cnt),
+                "cycle_elapsed_ms": int(cyc),
+                "safety_conflict": 1.0 if int(conf) > 0 else 0.0,
+                "twin_row": row,
+            }
+        if p == "sorting":
+            ret, raw = self.read_db_bytes(1, 44)
+            if ret != 0xFF or len(raw) < 44:
+                raise RuntimeError("Invalid Sorting DB1 response")
+            (
+                b0, b1, b2, b3, lane1, lane2, dwell, _tv1, _tv2, _pad,
+                _vis1, _vis2, _sv1, _sv2, cnt1, cnt2, conf,
+            ) = struct.unpack(">BBBBhhhhhhiiiiiii", raw[:44])
+            row = [
+                float(lane1), float(lane2), float(dwell),
+                float(int(bool(b2 & 0x02))), float(int(bool(b2 & 0x04))), float(int(bool(b2 & 0x08))),
+                float(int(bool(b2 & 0x10))), float(int(bool(b2 & 0x20))), float(int(bool(b2 & 0x40))),
+            ]
+            return {
+                "plant": "sorting",
+                "System_Running": bool(b0 & 0x01),
+                "lane1_state": int(lane1),
+                "lane2_state": int(lane2),
+                "push_dwell_ms": int(dwell),
+                "counter_1": int(cnt1),
+                "counter_2": int(cnt2),
+                "safety_conflict": 1.0 if int(conf) > 0 else 0.0,
+                "twin_row": row,
+            }
+        if p == "warehouse":
+            db_num = self.resolve_warehouse_db()
+            ret, raw = self.read_db_bytes(db_num, 36)
+            if ret != 0xFF or len(raw) < 36:
+                raise RuntimeError(f"Invalid Warehouse DB{db_num} response")
+            (
+                b0, b1, b2, b3, fsm, dwell, _ns, _nr, active_cell, stored,
+                target_pos, forced_tgt, total_st, total_ret, raw_conf,
+            ) = struct.unpack(">BBBBhhhhhhiiiii", raw[:36])
+            override_act = bool(b0 & 0x02)
+            override_sens = bool(b0 & 0x04)
+            override_tgt = bool(b1 & 0x20)
+            moving_x = bool(b2 & 0x20)
+            moving_z = bool(b2 & 0x40)
+            eff_conf = (
+                0 if (int(raw_conf) == 1 and (not moving_x) and moving_z and (not override_act) and (not override_tgt) and (not override_sens))
+                else int(raw_conf)
+            )
+            row = [
+                float(fsm), float(dwell),
+                float(int(bool(b2 & 0x02))), float(int(bool(b2 & 0x10))), float(int(bool(b2 & 0x08))),
+                float(int(moving_x)), float(int(moving_z)),
+                float(int(bool(b2 & 0x80))), float(int(bool(b3 & 0x01))),
+                float(int(bool(b3 & 0x02))), float(int(bool(b3 & 0x04))),
+                float(int(bool(b3 & 0x08))), float(int(bool(b3 & 0x10))), float(int(bool(b3 & 0x20))),
+            ]
+            return {
+                "plant": "warehouse",
+                "db_num": int(db_num),
+                "System_Running": bool(b0 & 0x01),
+                "fsm_state": int(fsm),
+                "lift_dwell_ms": int(dwell),
+                "active_cell": int(active_cell),
+                "stored_in_rack": int(stored),
+                "target_position": int(forced_tgt if override_tgt else target_pos),
+                "total_stored": int(total_st),
+                "total_retrieved": int(total_ret),
+                "safety_conflict": 1.0 if eff_conf > 0 else 0.0,
+                "twin_row": row,
+            }
+        raise ValueError(f"Unsupported PLC plant profile: {plant}")
+
 
 class LivePhysicalTwinBridge:
     """Thread-safe 10 Hz PLC DB1 reader & PhysicalTwinMonitor scoring service."""
@@ -125,11 +259,13 @@ class LivePhysicalTwinBridge:
         self,
         *,
         plc_host: str | None = None,
+        plant: str | None = None,
         poll_interval_sec: float = 0.1,
         score_window_sec: float = 2.0,
         staleness_sec: float = 3.5,
     ) -> None:
         self.plc_host = plc_host or os.getenv("CG_PLC_HOST", "192.168.10.1")
+        self.plant = (plant or os.getenv("CG_PLC_PLANT", "levelcontrol")).strip().lower()
         self.poll_interval_sec = float(poll_interval_sec)
         self.score_window_sec = float(score_window_sec)
         self.staleness_sec = float(staleness_sec)
@@ -175,44 +311,34 @@ class LivePhysicalTwinBridge:
                 self._last_error = str(exc)
             return False
 
-    def feed_telemetry_row(
+    def feed_vector(
         self,
-        level: float,
-        flow: float,
-        fill_valve: float,
-        discharge_valve: float,
-        setpoint: float,
+        row: list[float],
+        telemetry: dict[str, Any],
         *,
         timestamp: float | None = None,
-        system_running: bool = True,
-        override_sp: bool = False,
-        override_valves: bool = False,
+        conflict_override: float = 0.0,
     ) -> tuple[float, float]:
-        """Push one sequential PLC state snapshot and compute current physical twin risk."""
+        """Push one sequential multi-plant state vector and compute physical twin risk."""
         now = float(timestamp if timestamp is not None else time.time())
-        row = [float(level), float(flow), float(fill_valve), float(discharge_valve), float(setpoint)]
+        vec = [float(v) for v in row]
         with self._lock:
-            self._seq_buf.append(row)
+            self._seq_buf.append(vec)
             self._sample_count += 1
             self._last_sample_ts = now
-            self._latest_telemetry = {
-                "Level": round(row[0], 3),
-                "Flow": round(row[1], 3),
-                "Fill_Valve": round(row[2], 3),
-                "Discharge_Valve": round(row[3], 3),
-                "Setpoint": round(row[4], 3),
-                "System_Running": bool(system_running),
-                "Override_Setpoint": bool(override_sp),
-                "Override_Valves": bool(override_valves),
-            }
+            self._latest_telemetry = dict(telemetry)
             twin = self._twin
-            seq_copy = np.asarray(self._seq_buf, dtype=np.float64) if (twin is not None and len(self._seq_buf) >= 4) else None
+            seq_copy = (
+                np.asarray(self._seq_buf, dtype=np.float64)
+                if (twin is not None and len(self._seq_buf) >= 4)
+                else None
+            )
 
-        res, conf = 0.0, 0.0
+        res, conf = 0.0, float(conflict_override)
         if twin is not None and seq_copy is not None:
             r_seq, c_seq = twin.score_sequence(seq_copy)
             res = float(r_seq[-1])
-            conf = float(c_seq[-1])
+            conf = max(float(c_seq[-1]), float(conflict_override))
 
         with self._lock:
             self._latest_residual = res
@@ -229,6 +355,33 @@ class LivePhysicalTwinBridge:
                 self._window_res_p90 = res
                 self._window_conf_p90 = conf
             return self._window_res_p90, self._window_conf_p90
+
+    def feed_telemetry_row(
+        self,
+        level: float,
+        flow: float,
+        fill_valve: float,
+        discharge_valve: float,
+        setpoint: float,
+        *,
+        timestamp: float | None = None,
+        system_running: bool = True,
+        override_sp: bool = False,
+        override_valves: bool = False,
+    ) -> tuple[float, float]:
+        """Push one sequential PLC state snapshot and compute current physical twin risk."""
+        row = [float(level), float(flow), float(fill_valve), float(discharge_valve), float(setpoint)]
+        telemetry = {
+            "Level": round(row[0], 3),
+            "Flow": round(row[1], 3),
+            "Fill_Valve": round(row[2], 3),
+            "Discharge_Valve": round(row[3], 3),
+            "Setpoint": round(row[4], 3),
+            "System_Running": bool(system_running),
+            "Override_Setpoint": bool(override_sp),
+            "Override_Valves": bool(override_valves),
+        }
+        return self.feed_vector(row, telemetry, timestamp=timestamp)
 
     def get_scores(self, now: float | None = None) -> tuple[float, float]:
         """Return recent 90th-percentile (physical_residual_score, actuation_safety_conflict)."""
@@ -270,7 +423,7 @@ class LivePhysicalTwinBridge:
     def _poll_loop(self) -> None:
         while self._running:
             try:
-                snap = self._reader.read_db1()
+                snap = self._reader.read_plant(self.plant)
                 with self._lock:
                     self._connected = True
                     self._last_error = ""
@@ -281,27 +434,26 @@ class LivePhysicalTwinBridge:
                         self._latest_conflict = 0.0
                         self._window_res_p90 = 0.0
                         self._window_conf_p90 = 0.0
-                        self._latest_telemetry = {
-                            "Level": round(float(snap["Level"]), 3),
-                            "Flow": round(float(snap["Flow"]), 3),
-                            "Fill_Valve": round(float(snap["Fill_Valve"]), 3),
-                            "Discharge_Valve": round(float(snap["Discharge_Valve"]), 3),
-                            "Setpoint": round(float(snap["Setpoint"]), 3),
-                            "System_Running": False,
-                            "Override_Setpoint": bool(snap["Override_Setpoint"]),
-                            "Override_Valves": bool(snap["Override_Valves"]),
-                        }
+                        self._latest_telemetry = {k: v for k, v in snap.items() if k != "twin_row"}
                 if snap["System_Running"]:
-                    self.feed_telemetry_row(
-                        snap["Level"],
-                        snap["Flow"],
-                        snap["Fill_Valve"],
-                        snap["Discharge_Valve"],
-                        snap["Setpoint"],
-                        system_running=True,
-                        override_sp=snap["Override_Setpoint"],
-                        override_valves=snap["Override_Valves"],
-                    )
+                    if self.plant == "levelcontrol":
+                        self.feed_telemetry_row(
+                            snap["Level"],
+                            snap["Flow"],
+                            snap["Fill_Valve"],
+                            snap["Discharge_Valve"],
+                            snap["Setpoint"],
+                            system_running=True,
+                            override_sp=snap["Override_Setpoint"],
+                            override_valves=snap["Override_Valves"],
+                        )
+                    else:
+                        telemetry = {k: v for k, v in snap.items() if k != "twin_row"}
+                        self.feed_vector(
+                            snap["twin_row"],
+                            telemetry,
+                            conflict_override=float(snap.get("safety_conflict", 0.0)),
+                        )
                 time.sleep(self.poll_interval_sec)
             except Exception as exc:
                 self._reader.close()
@@ -328,6 +480,7 @@ class LivePhysicalTwinBridge:
                 "running": self._running,
                 "connected": self._connected,
                 "plc_host": self.plc_host,
+                "plant": self.plant,
                 "twin_loaded": self._twin is not None,
                 "twin_path": self._twin_path,
                 "sample_count": self._sample_count,

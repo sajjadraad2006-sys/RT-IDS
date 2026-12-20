@@ -48,7 +48,9 @@ class InvariantType(str, enum.Enum):
     I5_PHYSICAL_SAFETY = "I5_PHYSICAL_SAFETY_ENVELOPE"
 
 
-ICS_OT_PORTS: Set[int] = {102, 502, 1883, 4840, 8883, 20000, 44818, 47808}
+from ..detection.features import ICS_OT_PORTS as _CANONICAL_ICS_OT_PORTS
+
+ICS_OT_PORTS: Set[int] = set(_CANONICAL_ICS_OT_PORTS)
 CPS_CONTROLLER_ROLES: Set[str] = {
     "plc",
     "rtu",

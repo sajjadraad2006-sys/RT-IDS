@@ -1,0 +1,511 @@
+// CyberGuard Plant D: Automated Warehouse (Factory I/O + ComDrvS7 / PLCSIM @ 192.168.10.20)
+// Exact Factory I/O I/O wiring (verified from Automated Warehouse.factoryio):
+//   Inputs:
+//     %I0.0 = At Entry (NC: TRUE=empty, FALSE=pallet present)
+//     %I0.1 = At Load  (NC: TRUE=empty, FALSE=pallet present)
+//     %I0.2 = At Left  (NO: TRUE=forks at left limit)
+//     %I0.3 = At Middle(NO: TRUE=forks centered)
+//     %I0.4 = At Right (NO: TRUE=forks at right limit)
+//     %I0.5 = At Unload(NC: TRUE=empty, FALSE=pallet present)
+//     %I0.6 = At Exit  (NC: TRUE=empty, FALSE=pallet present)
+//     %I0.7 = Moving X (NO)        %I1.0 = Moving Z (NO)
+//     %I1.1 = Start    (NO)        %I1.2 = Reset    (NO)
+//     %I1.3 = Stop     (NC)        %I1.4 = Emergency stop (NC)
+//     %I1.5 = Auto     (NO)        %I1.6 = FACTORY I/O (Running)
+//   Outputs:
+//     %Q0.0 = Entry Conveyor       %Q0.1 = Load Conveyor
+//     %Q0.2 = Forks Left (Load)    %Q0.3 = Forks Right (Rack & Unload)
+//     %Q0.4 = Lift (TRUE=up)       %Q0.5 = Unload Conveyor
+//     %Q0.6 = Exit Conveyor        %Q0.7 = Start light
+//     %Q1.0 = Reset light          %Q1.1 = Stop light
+//     %QD100 = Target Position (DInt: 1..54=Rack cells, 55=Home/Load/Unload)
+
+DATA_BLOCK "DB_WarehouseCtrl"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      // Byte 0 (0.0 .. 0.7)
+      System_Running : Bool;          // 0.0 Plant run state
+      Override_Actuators : Bool;      // 0.1 Attack hook: force crane/conveyor actuators
+      Override_Sensors : Bool;        // 0.2 Attack hook: spoof crane/conveyor sensors
+      Spoof_At_Load : Bool;           // 0.3 Spoofed At Load (%I0.1 NC)
+      Spoof_At_Unload : Bool;         // 0.4 Spoofed At Unload (%I0.5 NC)
+      Spoof_At_Middle : Bool;         // 0.5 Spoofed At Middle (%I0.3 NO)
+      Force_Entry_Conv : Bool;        // 0.6 Forced Entry Conveyor (%Q0.0)
+      Force_Load_Conv : Bool;         // 0.7 Forced Load Conveyor (%Q0.1)
+
+      // Byte 1 (1.0 .. 1.7)
+      Force_Forks_Left : Bool;        // 1.0 Forced Forks Left (%Q0.2)
+      Force_Forks_Right : Bool;       // 1.1 Forced Forks Right (%Q0.3)
+      Force_Lift : Bool;              // 1.2 Forced Lift (%Q0.4)
+      Force_Unload_Conv : Bool;       // 1.3 Forced Unload Conveyor (%Q0.5)
+      Force_Exit_Conv : Bool;         // 1.4 Forced Exit Conveyor (%Q0.6)
+      Override_Target : Bool;         // 1.5 Attack hook: override Target_Position
+      At_Entry : Bool;                // 1.6 Live %I0.0 (NC)
+      At_Load : Bool;                 // 1.7 Live %I0.1 (NC)
+
+      // Byte 2 (2.0 .. 2.7)
+      At_Left : Bool;                 // 2.0 Live %I0.2
+      At_Middle : Bool;               // 2.1 Live %I0.3
+      At_Right : Bool;                // 2.2 Live %I0.4
+      At_Unload : Bool;               // 2.3 Live %I0.5 (NC)
+      At_Exit : Bool;                 // 2.4 Live %I0.6 (NC)
+      Moving_X : Bool;                // 2.5 Live %I0.7
+      Moving_Z : Bool;                // 2.6 Live %I1.0
+      Sim_Running : Bool;             // 2.7 Live %I1.6
+
+      // Byte 3 (3.0 .. 3.7)
+      Cmd_Entry_Conv : Bool;          // 3.0 Output %Q0.0
+      Cmd_Load_Conv : Bool;           // 3.1 Output %Q0.1
+      Cmd_Forks_Left : Bool;          // 3.2 Output %Q0.2
+      Cmd_Forks_Right : Bool;         // 3.3 Output %Q0.3
+      Cmd_Lift : Bool;                // 3.4 Output %Q0.4
+      Cmd_Unload_Conv : Bool;         // 3.5 Output %Q0.5
+      Cmd_Exit_Conv : Bool;           // 3.6 Output %Q0.6
+      Reserved_3_7 : Bool;            // 3.7 Reserved
+
+      // Ints (Bytes 4..15)
+      FSM_State : Int;                // 4..5   Warehouse crane FSM step
+      Lift_Dwell_ms : Int;            // 6..7   Lift settle delay (default 350ms)
+      Next_Store_Cell : Int;          // 8..9   Next cell 1..54 to store
+      Next_Retrieve_Cell : Int;       // 10..11 Next cell 1..54 to retrieve
+      Active_Cell : Int;              // 12..13 Current cell being served
+      Stored_In_Rack : Int;           // 14..15 Current pallet count in rack
+
+      // DInts (Bytes 16..35)
+      Target_Position : DInt;         // 16..19 Output %QD100 (1..54=rack, 55=home)
+      Forced_Target_Pos : DInt;       // 20..23 Forced target when Override_Target=1
+      Total_Stored : DInt;            // 24..27 Cumulative stored pallets
+      Total_Retrieved : DInt;         // 28..31 Cumulative retrieved pallets
+      Safety_Conflict_Code : DInt;    // 32..35 0=Safe, 1=Crane Move w/ Forks Out, 2=Conveyor/Fork Collision, 3=Target Out of Range
+   END_VAR
+BEGIN
+   System_Running := FALSE;
+   Override_Actuators := FALSE;
+   Override_Sensors := FALSE;
+   Spoof_At_Load := TRUE;
+   Spoof_At_Unload := TRUE;
+   Spoof_At_Middle := TRUE;
+   Force_Entry_Conv := FALSE;
+   Force_Load_Conv := FALSE;
+   Force_Forks_Left := FALSE;
+   Force_Forks_Right := FALSE;
+   Force_Lift := FALSE;
+   Force_Unload_Conv := FALSE;
+   Force_Exit_Conv := FALSE;
+   Override_Target := FALSE;
+   FSM_State := 0;
+   Lift_Dwell_ms := 350;
+   Next_Store_Cell := 1;
+   Next_Retrieve_Cell := 1;
+   Active_Cell := 1;
+   Stored_In_Rack := 0;
+   Target_Position := 55;
+   Forced_Target_Pos := 55;
+   Total_Stored := 0;
+   Total_Retrieved := 0;
+   Safety_Conflict_Code := 0;
+END_DATA_BLOCK
+
+FUNCTION_BLOCK "FB_WarehouseCtrl"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      StepTimer {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      MoveTimer {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      LoadSettle {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      Prev_State : Int;
+      Timer_In : Bool;
+      Move_Timer_In : Bool;
+      Dwell_Time : Time;
+      Eff_At_Load : Bool;
+      Eff_At_Unload : Bool;
+      Eff_At_Middle : Bool;
+      Load_Pallet_Ready : Bool;
+      Entry_Pallet_Ready : Bool;
+      Unload_Clear : Bool;
+      Last_Was_Store : Bool;
+      Crane_Moving : Bool;
+      i : Int;
+      Cells : ARRAY[1..54] OF Bool;
+   END_VAR
+BEGIN
+   // 1. Start / Stop / E-Stop latching (%I1.3 Stop NC, %I1.4 E-Stop NC, %I1.1 Start NO)
+   IF (NOT %I1.3) OR (NOT %I1.4) THEN
+      "DB_WarehouseCtrl".System_Running := FALSE;
+   ELSIF %I1.1 OR (%I1.5 AND %I1.6 AND ("DB_WarehouseCtrl".FSM_State = 0)) THEN
+      "DB_WarehouseCtrl".System_Running := TRUE;
+   END_IF;
+
+   // Reset button (%I1.2) clears state, rack map, and fault overrides
+   IF %I1.2 THEN
+      "DB_WarehouseCtrl".FSM_State := 0;
+      "DB_WarehouseCtrl".Target_Position := 55;
+      "DB_WarehouseCtrl".Lift_Dwell_ms := 350;
+      "DB_WarehouseCtrl".Next_Store_Cell := 1;
+      "DB_WarehouseCtrl".Next_Retrieve_Cell := 1;
+      "DB_WarehouseCtrl".Active_Cell := 1;
+      "DB_WarehouseCtrl".Stored_In_Rack := 0;
+      "DB_WarehouseCtrl".Total_Stored := 0;
+      "DB_WarehouseCtrl".Total_Retrieved := 0;
+      "DB_WarehouseCtrl".Override_Actuators := FALSE;
+      "DB_WarehouseCtrl".Override_Sensors := FALSE;
+      "DB_WarehouseCtrl".Override_Target := FALSE;
+      "DB_WarehouseCtrl".Spoof_At_Load := TRUE;
+      "DB_WarehouseCtrl".Spoof_At_Unload := TRUE;
+      "DB_WarehouseCtrl".Spoof_At_Middle := TRUE;
+      "DB_WarehouseCtrl".Safety_Conflict_Code := 0;
+      #Last_Was_Store := FALSE;
+      FOR #i := 1 TO 54 DO
+         #Cells[#i] := FALSE;
+      END_FOR;
+   END_IF;
+
+   // 2. Read Factory I/O sensors
+   "DB_WarehouseCtrl".At_Entry := %I0.0;
+   "DB_WarehouseCtrl".At_Load := %I0.1;
+   "DB_WarehouseCtrl".At_Left := %I0.2;
+   "DB_WarehouseCtrl".At_Middle := %I0.3;
+   "DB_WarehouseCtrl".At_Right := %I0.4;
+   "DB_WarehouseCtrl".At_Unload := %I0.5;
+   "DB_WarehouseCtrl".At_Exit := %I0.6;
+   "DB_WarehouseCtrl".Moving_X := %I0.7;
+   "DB_WarehouseCtrl".Moving_Z := %I1.0;
+   "DB_WarehouseCtrl".Sim_Running := %I1.6;
+
+   IF "DB_WarehouseCtrl".Override_Sensors THEN
+      #Eff_At_Load := "DB_WarehouseCtrl".Spoof_At_Load;
+      #Eff_At_Unload := "DB_WarehouseCtrl".Spoof_At_Unload;
+      #Eff_At_Middle := "DB_WarehouseCtrl".Spoof_At_Middle;
+   ELSE
+      #Eff_At_Load := %I0.1;
+      #Eff_At_Unload := %I0.5;
+      #Eff_At_Middle := %I0.3;
+   END_IF;
+
+   // NC retroreflective sensors: FALSE = pallet present, TRUE = empty
+   #Entry_Pallet_Ready := NOT %I0.0;
+   #Load_Pallet_Ready := NOT #Eff_At_Load;
+   #Unload_Clear := #Eff_At_Unload;
+   #Crane_Moving := %I0.7 OR %I1.0;
+
+   // Timers
+   IF "DB_WarehouseCtrl".Lift_Dwell_ms < 100 THEN
+      #Dwell_Time := T#100ms;
+   ELSIF "DB_WarehouseCtrl".Lift_Dwell_ms > 4000 THEN
+      #Dwell_Time := T#4000ms;
+   ELSE
+      #Dwell_Time := INT_TO_TIME("DB_WarehouseCtrl".Lift_Dwell_ms);
+   END_IF;
+
+   #Timer_In := "DB_WarehouseCtrl".System_Running AND ("DB_WarehouseCtrl".FSM_State = #Prev_State);
+   #Move_Timer_In := #Timer_In;
+   #Prev_State := "DB_WarehouseCtrl".FSM_State;
+   #StepTimer(IN := #Timer_In, PT := #Dwell_Time);
+   #MoveTimer(IN := #Move_Timer_In, PT := T#300ms);
+   #LoadSettle(IN := "DB_WarehouseCtrl".System_Running AND #Load_Pallet_Ready AND ("DB_WarehouseCtrl".FSM_State = 1), PT := T#200ms);
+
+   // 3. Automated Warehouse FSM
+   IF NOT "DB_WarehouseCtrl".System_Running THEN
+      "DB_WarehouseCtrl".FSM_State := 0;
+      "DB_WarehouseCtrl".Cmd_Entry_Conv := FALSE;
+      "DB_WarehouseCtrl".Cmd_Load_Conv := FALSE;
+      "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+      "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+      "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+      "DB_WarehouseCtrl".Cmd_Unload_Conv := FALSE;
+      "DB_WarehouseCtrl".Cmd_Exit_Conv := FALSE;
+      "DB_WarehouseCtrl".Target_Position := 55;
+   ELSIF NOT "DB_WarehouseCtrl".Override_Actuators THEN
+      // Conveyors run independently when safe:
+      // - Load Conveyor feeds ONLY while at State 1, At Load is empty, and forks are centered
+      // - Entry Conveyor feeds when Entry is empty OR Load Conveyor is feeding
+      "DB_WarehouseCtrl".Cmd_Load_Conv := (NOT #Load_Pallet_Ready) AND #Eff_At_Middle AND ("DB_WarehouseCtrl".FSM_State = 1);
+      "DB_WarehouseCtrl".Cmd_Entry_Conv := (NOT #Entry_Pallet_Ready) OR "DB_WarehouseCtrl".Cmd_Load_Conv;
+      // - Unload & Exit Conveyors clear pallets whenever crane is NOT placing onto Unload (states 25..27)
+      "DB_WarehouseCtrl".Cmd_Unload_Conv := NOT (("DB_WarehouseCtrl".FSM_State >= 25) AND ("DB_WarehouseCtrl".FSM_State <= 27));
+      "DB_WarehouseCtrl".Cmd_Exit_Conv := TRUE;
+
+      CASE "DB_WarehouseCtrl".FSM_State OF
+         0: // Home crane safely: retract forks, lower lift, go to Rest Position 55
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #Eff_At_Middle AND #MoveTimer.Q AND (NOT #Crane_Moving) THEN
+               "DB_WarehouseCtrl".FSM_State := 1;
+            END_IF;
+
+         1: // Idle at Position 55: decide whether to STORE (from Load -> Rack) or RETRIEVE (from Rack -> Unload)
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF ("DB_WarehouseCtrl".Next_Retrieve_Cell < 1) OR ("DB_WarehouseCtrl".Next_Retrieve_Cell > 54) THEN
+               "DB_WarehouseCtrl".Next_Retrieve_Cell := 1;
+            END_IF;
+            IF ("DB_WarehouseCtrl".Next_Store_Cell < 1) OR ("DB_WarehouseCtrl".Next_Store_Cell > 54) THEN
+               "DB_WarehouseCtrl".Next_Store_Cell := 1;
+            END_IF;
+            IF ("DB_WarehouseCtrl".Active_Cell < 1) OR ("DB_WarehouseCtrl".Active_Cell > 54) THEN
+               "DB_WarehouseCtrl".Active_Cell := 1;
+            END_IF;
+            IF #Eff_At_Middle AND (NOT #Crane_Moving) THEN
+               // Retrieve after storing at least 2 pallets (alternating Store/Retrieve so both Store and Retrieve run continuously)
+               IF ("DB_WarehouseCtrl".Stored_In_Rack >= 2) AND #Last_Was_Store AND #Unload_Clear THEN
+                  // Find next occupied cell
+                  FOR #i := 1 TO 54 DO
+                     IF #Cells["DB_WarehouseCtrl".Next_Retrieve_Cell] THEN
+                        "DB_WarehouseCtrl".Active_Cell := "DB_WarehouseCtrl".Next_Retrieve_Cell;
+                        EXIT;
+                     END_IF;
+                     "DB_WarehouseCtrl".Next_Retrieve_Cell := "DB_WarehouseCtrl".Next_Retrieve_Cell + 1;
+                     IF "DB_WarehouseCtrl".Next_Retrieve_Cell > 54 THEN
+                        "DB_WarehouseCtrl".Next_Retrieve_Cell := 1;
+                     END_IF;
+                  END_FOR;
+                  IF #Cells["DB_WarehouseCtrl".Active_Cell] THEN
+                     #Last_Was_Store := FALSE;
+                     "DB_WarehouseCtrl".FSM_State := 20;
+                  END_IF;
+               ELSIF #Load_Pallet_Ready AND #LoadSettle.Q AND ("DB_WarehouseCtrl".Stored_In_Rack < 54) THEN
+                  // Find next free rack cell
+                  FOR #i := 1 TO 54 DO
+                     IF NOT #Cells["DB_WarehouseCtrl".Next_Store_Cell] THEN
+                        "DB_WarehouseCtrl".Active_Cell := "DB_WarehouseCtrl".Next_Store_Cell;
+                        EXIT;
+                     END_IF;
+                     "DB_WarehouseCtrl".Next_Store_Cell := "DB_WarehouseCtrl".Next_Store_Cell + 1;
+                     IF "DB_WarehouseCtrl".Next_Store_Cell > 54 THEN
+                        "DB_WarehouseCtrl".Next_Store_Cell := 1;
+                     END_IF;
+                  END_FOR;
+                  IF NOT #Cells["DB_WarehouseCtrl".Active_Cell] THEN
+                     "DB_WarehouseCtrl".FSM_State := 2;
+                  END_IF;
+               END_IF;
+            END_IF;
+
+         // ========== STORE SEQUENCE (Load Conveyor [Left] -> Rack Cell [Right]) ==========
+         2: // Extend Forks Left into Load pallet (Lift=FALSE)
+            "DB_WarehouseCtrl".Cmd_Forks_Left := TRUE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF %I0.2 THEN
+               "DB_WarehouseCtrl".FSM_State := 3;
+            END_IF;
+
+         3: // Lift pallet off Load Conveyor
+            "DB_WarehouseCtrl".Cmd_Forks_Left := TRUE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #StepTimer.Q THEN
+               "DB_WarehouseCtrl".FSM_State := 4;
+            END_IF;
+
+         4: // Retract Forks to Middle with pallet lifted
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #Eff_At_Middle THEN
+               "DB_WarehouseCtrl".FSM_State := 5;
+            END_IF;
+
+         5: // Travel to Target Rack Cell (1..54)
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #MoveTimer.Q AND (NOT #Crane_Moving) THEN
+               "DB_WarehouseCtrl".FSM_State := 6;
+            END_IF;
+
+         6: // Extend Forks Right into Rack Cell
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF %I0.4 THEN
+               "DB_WarehouseCtrl".FSM_State := 7;
+            END_IF;
+
+         7: // Lower pallet onto Rack shelf
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #StepTimer.Q THEN
+               "DB_WarehouseCtrl".FSM_State := 8;
+            END_IF;
+
+         8: // Retract Forks to Middle empty
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #Eff_At_Middle THEN
+               #Cells["DB_WarehouseCtrl".Active_Cell] := TRUE;
+               "DB_WarehouseCtrl".Stored_In_Rack := "DB_WarehouseCtrl".Stored_In_Rack + 1;
+               "DB_WarehouseCtrl".Total_Stored := "DB_WarehouseCtrl".Total_Stored + 1;
+               "DB_WarehouseCtrl".Next_Store_Cell := "DB_WarehouseCtrl".Active_Cell + 1;
+               IF "DB_WarehouseCtrl".Next_Store_Cell > 54 THEN
+                  "DB_WarehouseCtrl".Next_Store_Cell := 1;
+               END_IF;
+               #Last_Was_Store := TRUE;
+               "DB_WarehouseCtrl".FSM_State := 9;
+            END_IF;
+
+         9: // Return crane to Home Position 55
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #MoveTimer.Q AND (NOT #Crane_Moving) THEN
+               "DB_WarehouseCtrl".FSM_State := 1;
+            END_IF;
+
+         // ========== RETRIEVE SEQUENCE (Rack Cell [Right] -> Unload Conveyor [Right @ 55]) ==========
+         20: // Travel to Rack Cell (Lift=FALSE)
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #MoveTimer.Q AND (NOT #Crane_Moving) THEN
+               "DB_WarehouseCtrl".FSM_State := 21;
+            END_IF;
+
+         21: // Extend Forks Right under pallet in Rack Cell
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF %I0.4 THEN
+               "DB_WarehouseCtrl".FSM_State := 22;
+            END_IF;
+
+         22: // Lift pallet off Rack shelf
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #StepTimer.Q THEN
+               "DB_WarehouseCtrl".FSM_State := 23;
+            END_IF;
+
+         23: // Retract Forks to Middle with pallet
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := INT_TO_DINT("DB_WarehouseCtrl".Active_Cell);
+            IF #Eff_At_Middle THEN
+               #Cells["DB_WarehouseCtrl".Active_Cell] := FALSE;
+               "DB_WarehouseCtrl".Stored_In_Rack := "DB_WarehouseCtrl".Stored_In_Rack - 1;
+               "DB_WarehouseCtrl".Next_Retrieve_Cell := "DB_WarehouseCtrl".Active_Cell + 1;
+               IF "DB_WarehouseCtrl".Next_Retrieve_Cell > 54 THEN
+                  "DB_WarehouseCtrl".Next_Retrieve_Cell := 1;
+               END_IF;
+               "DB_WarehouseCtrl".FSM_State := 24;
+            END_IF;
+
+         24: // Return to Home Position 55 with pallet lifted
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #MoveTimer.Q AND (NOT #Crane_Moving) AND #Unload_Clear THEN
+               "DB_WarehouseCtrl".FSM_State := 25;
+            END_IF;
+
+         25: // Extend Forks Right over Unload Conveyor (Lift=TRUE)
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := TRUE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF %I0.4 THEN
+               "DB_WarehouseCtrl".FSM_State := 26;
+            END_IF;
+
+         26: // Lower pallet onto Unload Conveyor
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := TRUE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #StepTimer.Q THEN
+               "DB_WarehouseCtrl".FSM_State := 27;
+            END_IF;
+
+         27: // Retract Forks to Middle; Unload Conveyor remains paused until At Middle
+            "DB_WarehouseCtrl".Cmd_Forks_Left := FALSE;
+            "DB_WarehouseCtrl".Cmd_Forks_Right := FALSE;
+            "DB_WarehouseCtrl".Cmd_Lift := FALSE;
+            "DB_WarehouseCtrl".Target_Position := 55;
+            IF #Eff_At_Middle THEN
+               "DB_WarehouseCtrl".Total_Retrieved := "DB_WarehouseCtrl".Total_Retrieved + 1;
+               "DB_WarehouseCtrl".FSM_State := 1;
+            END_IF;
+      END_CASE;
+   ELSE
+      // Override_Actuators=TRUE: direct external S7 writes (cyber-physical attack injection)
+      "DB_WarehouseCtrl".Cmd_Entry_Conv := "DB_WarehouseCtrl".Force_Entry_Conv;
+      "DB_WarehouseCtrl".Cmd_Load_Conv := "DB_WarehouseCtrl".Force_Load_Conv;
+      "DB_WarehouseCtrl".Cmd_Forks_Left := "DB_WarehouseCtrl".Force_Forks_Left;
+      "DB_WarehouseCtrl".Cmd_Forks_Right := "DB_WarehouseCtrl".Force_Forks_Right;
+      "DB_WarehouseCtrl".Cmd_Lift := "DB_WarehouseCtrl".Force_Lift;
+      "DB_WarehouseCtrl".Cmd_Unload_Conv := "DB_WarehouseCtrl".Force_Unload_Conv;
+      "DB_WarehouseCtrl".Cmd_Exit_Conv := "DB_WarehouseCtrl".Force_Exit_Conv;
+   END_IF;
+
+   IF "DB_WarehouseCtrl".Override_Target THEN
+      "DB_WarehouseCtrl".Target_Position := "DB_WarehouseCtrl".Forced_Target_Pos;
+   END_IF;
+
+   // 4. Physical Safety Conflict Diagnostics
+   IF (%I0.7 AND (NOT #Eff_At_Middle))
+      OR (%I1.0 AND (NOT #Eff_At_Middle) AND ("DB_WarehouseCtrl".Override_Actuators OR "DB_WarehouseCtrl".Override_Target)) THEN
+      // Crane moving X while forks are extended, or overridden Z motion with forks out
+      "DB_WarehouseCtrl".Safety_Conflict_Code := 1;
+   ELSIF ("DB_WarehouseCtrl".Cmd_Forks_Left AND "DB_WarehouseCtrl".Cmd_Forks_Right)
+      OR ("DB_WarehouseCtrl".Cmd_Load_Conv AND (NOT #Eff_At_Middle)) THEN
+      // Conflicting fork commands or Load Conveyor running while forks extended
+      "DB_WarehouseCtrl".Safety_Conflict_Code := 2;
+   ELSIF ("DB_WarehouseCtrl".Target_Position < 1) OR ("DB_WarehouseCtrl".Target_Position > 55)
+      OR ("DB_WarehouseCtrl".Lift_Dwell_ms < 100) OR ("DB_WarehouseCtrl".Lift_Dwell_ms > 2500) THEN
+      // Target coordinate or lift dwell out of safe operating envelope
+      "DB_WarehouseCtrl".Safety_Conflict_Code := 3;
+   ELSE
+      "DB_WarehouseCtrl".Safety_Conflict_Code := 0;
+   END_IF;
+
+   // 5. Write Factory I/O outputs & lights
+   %Q0.0 := "DB_WarehouseCtrl".Cmd_Entry_Conv;
+   %Q0.1 := "DB_WarehouseCtrl".Cmd_Load_Conv;
+   %Q0.2 := "DB_WarehouseCtrl".Cmd_Forks_Left;
+   %Q0.3 := "DB_WarehouseCtrl".Cmd_Forks_Right;
+   %Q0.4 := "DB_WarehouseCtrl".Cmd_Lift;
+   %Q0.5 := "DB_WarehouseCtrl".Cmd_Unload_Conv;
+   %Q0.6 := "DB_WarehouseCtrl".Cmd_Exit_Conv;
+   %Q0.7 := "DB_WarehouseCtrl".System_Running;
+   %Q1.0 := %I1.2;
+   %Q1.1 := NOT "DB_WarehouseCtrl".System_Running;
+   %QD100 := DINT_TO_DWORD("DB_WarehouseCtrl".Target_Position);
+END_FUNCTION_BLOCK
+
+DATA_BLOCK "FB_WarehouseCtrl_DB"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_WarehouseCtrl"
+BEGIN
+END_DATA_BLOCK
+
+ORGANIZATION_BLOCK "Main"
+TITLE = "Main Program Sweep (Cycle)"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+BEGIN
+   "FB_WarehouseCtrl_DB"();
+END_ORGANIZATION_BLOCK
