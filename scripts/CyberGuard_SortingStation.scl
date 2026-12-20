@@ -1,6 +1,10 @@
-// CyberGuard Plant C: Dual-Lane Separating Station (Factory I/O + ComDrvS7 / PLCSIM @ 192.168.10.20)
-// Lane 1 (Conveyor 1, foreground) keeps GREEN (4..6) and pushes BLUE (1..3) across to Lane 2.
-// Lane 2 (Conveyor 2, background) keeps BLUE (1..3) and pushes GREEN (4..6) across to Lane 1.
+// CyberGuard Plant C: Dual-Lane Separating Station (Factory I/O + PLCSIM Adv @ 192.168.10.20)
+// STRICT ONE-BLOCK-AT-A-TIME SEQUENTIAL ARBITER (#ActiveLane = 1 or 2):
+//   - Only ONE lane feeds a block at a time; the opposite Entry conveyor is 100% stopped.
+//   - No FIFO queue drift (single latched color per active block).
+//   - Impossible for two blocks to reach the pushers at the same second.
+//   - Lane 1 (Conveyor 1, foreground) keeps GREEN (4..6) and pushes BLUE (1..3) across to Lane 2.
+//   - Lane 2 (Conveyor 2, background) keeps BLUE (1..3) and pushes GREEN (4..6) across to Lane 1.
 //
 // Matches exact Factory I/O I/O wiring:
 //   Inputs:
@@ -67,8 +71,8 @@ NON_RETAIN
       Reserved_3_7 : Bool;            // 3.7 Reserved
 
       // Ints (Bytes 4..15)
-      Lane1_State : Int;              // 4..5   Lane 1 FSM (0=Idle,1=Conv,2=Extend,3=Dwell,4=Retract)
-      Lane2_State : Int;              // 6..7   Lane 2 FSM (0=Idle,1=Conv,2=Extend,3=Dwell,4=Retract)
+      Lane1_State : Int;              // 4..5   (0=Idle,1=Feed,2=Extend,3=Dwell,4=Retract,5=PassStraight)
+      Lane2_State : Int;              // 6..7   (0=Idle,1=Feed,2=Extend,3=Dwell,4=Retract,5=PassStraight)
       Push_Dwell_ms : Int;            // 8..9   Dwell at front before retract (default 150ms)
       Target_Vision_1 : Int;          // 10..11 Color pushed by Lane 1 -> Lane 2 (1=Blue 1..3, 4=Green 4..6)
       Target_Vision_2 : Int;          // 12..13 Color pushed by Lane 2 -> Lane 1 (4=Green 4..6, 1=Blue 1..3)
@@ -120,20 +124,19 @@ VERSION : 0.1
       DwellTimer2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
       ExtendWatchdog1 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
       ExtendWatchdog2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
-      VisStayTimer1 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
-      VisStayTimer2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
-      Prev_At_Exit_1 : Bool;
-      Prev_At_Exit_2 : Bool;
+      FeedWatchdog1 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      FeedWatchdog2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      PassClearTimer1 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      PassClearTimer2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      PassWatchdog1 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      PassWatchdog2 {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      ActiveLane : Int;               // 1 = Lane 1 ONLY, 2 = Lane 2 ONLY
+      Lane1_Color : DInt;             // Single latched color for current block on Lane 1
+      Lane2_Color : DInt;             // Single latched color for current block on Lane 2
       Prev_Sensor_1 : Bool;
       Prev_Sensor_2 : Bool;
-      Prev_Vision_1 : DInt;
-      Prev_Vision_2 : DInt;
-      Q1 : ARRAY[0..3] OF DInt;
-      Q2 : ARRAY[0..3] OF DInt;
-      Active_Vis_1 : DInt;
-      Active_Vis_2 : DInt;
-      Push_Req_1 : Bool;
-      Push_Req_2 : Bool;
+      Prev_At_Exit_1 : Bool;
+      Prev_At_Exit_2 : Bool;
       Eff_Sensor_1 : Bool;
       Eff_Sensor_2 : Bool;
       Eff_P1_Back : Bool;
@@ -141,12 +144,11 @@ VERSION : 0.1
       Eff_Vision_1 : DInt;
       Eff_Vision_2 : DInt;
       Dwell_Time : Time;
-      S1_Rise : Bool;
-      S2_Rise : Bool;
-      Lane1_Busy : Bool;
-      Lane2_Busy : Bool;
+      S1_Trigger : Bool;
+      S2_Trigger : Bool;
       Match_1 : Bool;
       Match_2 : Bool;
+      Eval_Vis : DInt;
    END_VAR
 BEGIN
    // 1. Start / Stop / E-Stop latching (%I1.2 Stop NC, %I1.3 E-Stop NC, %I1.0 Start NO)
@@ -156,7 +158,7 @@ BEGIN
       "DB_SortingCtrl".System_Running := TRUE;
    END_IF;
 
-   // Reset button (%I1.1) clears counters, queues, states, and fault overrides
+   // Reset button (%I1.1) clears counters, states, active lane, and fault overrides
    IF %I1.1 THEN
       "DB_SortingCtrl".Lane1_State := 0;
       "DB_SortingCtrl".Lane2_State := 0;
@@ -174,12 +176,19 @@ BEGIN
       "DB_SortingCtrl".Spoof_Vision_1 := 0;
       "DB_SortingCtrl".Spoof_Vision_2 := 0;
       "DB_SortingCtrl".Safety_Conflict_Code := 0;
-      #Q1[0] := 0; #Q1[1] := 0; #Q1[2] := 0; #Q1[3] := 0;
-      #Q2[0] := 0; #Q2[1] := 0; #Q2[2] := 0; #Q2[3] := 0;
-      #Active_Vis_1 := 0;
-      #Active_Vis_2 := 0;
-      #Push_Req_1 := FALSE;
-      #Push_Req_2 := FALSE;
+      #ActiveLane := 1;
+      #Lane1_Color := 0;
+      #Lane2_Color := 0;
+      #DwellTimer1(IN := FALSE, PT := T#150ms);
+      #DwellTimer2(IN := FALSE, PT := T#150ms);
+      #ExtendWatchdog1(IN := FALSE, PT := T#2000ms);
+      #ExtendWatchdog2(IN := FALSE, PT := T#2000ms);
+      #FeedWatchdog1(IN := FALSE, PT := T#4000ms);
+      #FeedWatchdog2(IN := FALSE, PT := T#4000ms);
+      #PassClearTimer1(IN := FALSE, PT := T#200ms);
+      #PassClearTimer2(IN := FALSE, PT := T#200ms);
+      #PassWatchdog1(IN := FALSE, PT := T#2000ms);
+      #PassWatchdog2(IN := FALSE, PT := T#2000ms);
    END_IF;
 
    // 2. Read live Factory I/O sensors
@@ -211,95 +220,21 @@ BEGIN
       #Eff_Vision_2 := "DB_SortingCtrl".Vision_2;
    END_IF;
 
-   // 4-slot Vision FIFO per lane (handles 0->color, colorA->colorB, and touching same-color boxes)
-   #VisStayTimer1(IN := "DB_SortingCtrl".Cmd_Entry_Conv_1 AND (#Eff_Vision_1 > 0) AND (#Eff_Vision_1 = #Prev_Vision_1), PT := T#750ms);
-   IF (#Eff_Vision_1 > 0) AND ((#Eff_Vision_1 <> #Prev_Vision_1) OR #VisStayTimer1.Q) THEN
-      IF #Q1[0] = 0 THEN
-         #Q1[0] := #Eff_Vision_1;
-      ELSIF #Q1[1] = 0 THEN
-         #Q1[1] := #Eff_Vision_1;
-      ELSIF #Q1[2] = 0 THEN
-         #Q1[2] := #Eff_Vision_1;
-      ELSIF #Q1[3] = 0 THEN
-         #Q1[3] := #Eff_Vision_1;
-      END_IF;
-      IF #VisStayTimer1.Q THEN
-         #VisStayTimer1(IN := FALSE, PT := T#750ms);
-      END_IF;
+   // Latch Vision color cleanly for the single active block (NO FIFO queue to drift!)
+   IF (#ActiveLane = 1) AND ("DB_SortingCtrl".Lane1_State = 1) AND (#Eff_Vision_1 > 0) THEN
+      #Lane1_Color := #Eff_Vision_1;
    END_IF;
-   #Prev_Vision_1 := #Eff_Vision_1;
-
-   #VisStayTimer2(IN := "DB_SortingCtrl".Cmd_Entry_Conv_2 AND (#Eff_Vision_2 > 0) AND (#Eff_Vision_2 = #Prev_Vision_2), PT := T#750ms);
-   IF (#Eff_Vision_2 > 0) AND ((#Eff_Vision_2 <> #Prev_Vision_2) OR #VisStayTimer2.Q) THEN
-      IF #Q2[0] = 0 THEN
-         #Q2[0] := #Eff_Vision_2;
-      ELSIF #Q2[1] = 0 THEN
-         #Q2[1] := #Eff_Vision_2;
-      ELSIF #Q2[2] = 0 THEN
-         #Q2[2] := #Eff_Vision_2;
-      ELSIF #Q2[3] = 0 THEN
-         #Q2[3] := #Eff_Vision_2;
-      END_IF;
-      IF #VisStayTimer2.Q THEN
-         #VisStayTimer2(IN := FALSE, PT := T#750ms);
-      END_IF;
+   IF (#ActiveLane = 2) AND ("DB_SortingCtrl".Lane2_State = 1) AND (#Eff_Vision_2 > 0) THEN
+      #Lane2_Color := #Eff_Vision_2;
    END_IF;
-   #Prev_Vision_2 := #Eff_Vision_2;
 
-   // Rising edges on Sensor 1 & Sensor 2 pop the color for the box arriving at the pusher
-   #S1_Rise := #Eff_Sensor_1 AND (NOT #Prev_Sensor_1);
+   // Sensor trigger: rising edge OR already parked with a known color when lane takes turn
+   #S1_Trigger := (#Eff_Sensor_1 AND (NOT #Prev_Sensor_1))
+      OR ((#ActiveLane = 1) AND ("DB_SortingCtrl".Lane1_State = 1) AND #Eff_Sensor_1 AND ((#Eff_Vision_1 > 0) OR (#Lane1_Color > 0)));
+   #S2_Trigger := (#Eff_Sensor_2 AND (NOT #Prev_Sensor_2))
+      OR ((#ActiveLane = 2) AND ("DB_SortingCtrl".Lane2_State = 1) AND #Eff_Sensor_2 AND ((#Eff_Vision_2 > 0) OR (#Lane2_Color > 0)));
    #Prev_Sensor_1 := #Eff_Sensor_1;
-   IF #S1_Rise THEN
-      IF #Q1[0] > 0 THEN
-         #Active_Vis_1 := #Q1[0];
-         #Q1[0] := #Q1[1];
-         #Q1[1] := #Q1[2];
-         #Q1[2] := #Q1[3];
-         #Q1[3] := 0;
-      ELSIF #Eff_Vision_1 > 0 THEN
-         #Active_Vis_1 := #Eff_Vision_1;
-      ELSE
-         #Active_Vis_1 := 0;
-      END_IF;
-
-      IF "DB_SortingCtrl".Target_Vision_1 = 1 THEN
-         #Match_1 := (#Active_Vis_1 >= 1) AND (#Active_Vis_1 <= 3);
-      ELSIF "DB_SortingCtrl".Target_Vision_1 = 4 THEN
-         #Match_1 := (#Active_Vis_1 >= 4) AND (#Active_Vis_1 <= 6);
-      ELSIF "DB_SortingCtrl".Target_Vision_1 > 0 THEN
-         #Match_1 := (#Active_Vis_1 = INT_TO_DINT("DB_SortingCtrl".Target_Vision_1));
-      ELSE
-         #Match_1 := FALSE;
-      END_IF;
-      #Push_Req_1 := #Match_1;
-   END_IF;
-
-   #S2_Rise := #Eff_Sensor_2 AND (NOT #Prev_Sensor_2);
    #Prev_Sensor_2 := #Eff_Sensor_2;
-   IF #S2_Rise THEN
-      IF #Q2[0] > 0 THEN
-         #Active_Vis_2 := #Q2[0];
-         #Q2[0] := #Q2[1];
-         #Q2[1] := #Q2[2];
-         #Q2[2] := #Q2[3];
-         #Q2[3] := 0;
-      ELSIF #Eff_Vision_2 > 0 THEN
-         #Active_Vis_2 := #Eff_Vision_2;
-      ELSE
-         #Active_Vis_2 := 0;
-      END_IF;
-
-      IF "DB_SortingCtrl".Target_Vision_2 = 1 THEN
-         #Match_2 := (#Active_Vis_2 >= 1) AND (#Active_Vis_2 <= 3);
-      ELSIF "DB_SortingCtrl".Target_Vision_2 = 4 THEN
-         #Match_2 := (#Active_Vis_2 >= 4) AND (#Active_Vis_2 <= 6);
-      ELSIF "DB_SortingCtrl".Target_Vision_2 > 0 THEN
-         #Match_2 := (#Active_Vis_2 = INT_TO_DINT("DB_SortingCtrl".Target_Vision_2));
-      ELSE
-         #Match_2 := FALSE;
-      END_IF;
-      #Push_Req_2 := #Match_2;
-   END_IF;
 
    // Clamp dwell timer safely for TIA TON_TIME
    IF "DB_SortingCtrl".Push_Dwell_ms < 50 THEN
@@ -314,8 +249,14 @@ BEGIN
    #DwellTimer2(IN := ("DB_SortingCtrl".Lane2_State = 3), PT := #Dwell_Time);
    #ExtendWatchdog1(IN := ("DB_SortingCtrl".Lane1_State = 2), PT := T#2000ms);
    #ExtendWatchdog2(IN := ("DB_SortingCtrl".Lane2_State = 2), PT := T#2000ms);
+   #FeedWatchdog1(IN := "DB_SortingCtrl".System_Running AND (NOT "DB_SortingCtrl".Override_Actuators) AND (#ActiveLane = 1) AND ("DB_SortingCtrl".Lane1_State = 1), PT := T#4000ms);
+   #FeedWatchdog2(IN := "DB_SortingCtrl".System_Running AND (NOT "DB_SortingCtrl".Override_Actuators) AND (#ActiveLane = 2) AND ("DB_SortingCtrl".Lane2_State = 1), PT := T#4000ms);
+   #PassClearTimer1(IN := ("DB_SortingCtrl".Lane1_State = 5) AND (NOT #Eff_Sensor_1) AND (NOT %I0.3), PT := T#200ms);
+   #PassClearTimer2(IN := ("DB_SortingCtrl".Lane2_State = 5) AND (NOT #Eff_Sensor_2) AND (NOT %I0.7), PT := T#200ms);
+   #PassWatchdog1(IN := ("DB_SortingCtrl".Lane1_State = 5), PT := T#2000ms);
+   #PassWatchdog2(IN := ("DB_SortingCtrl".Lane2_State = 5), PT := T#2000ms);
 
-   // 3. Dual-Lane Separating FSM with Strict Same-Scan Mutual Exclusion
+   // 3. STRICT ONE-BLOCK-AT-A-TIME FSM
    IF NOT "DB_SortingCtrl".System_Running THEN
       "DB_SortingCtrl".Lane1_State := 0;
       "DB_SortingCtrl".Lane2_State := 0;
@@ -325,118 +266,181 @@ BEGIN
       "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
       "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
       "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
-      #Push_Req_1 := FALSE;
-      #Push_Req_2 := FALSE;
+      #ActiveLane := 1;
+      #Lane1_Color := 0;
+      #Lane2_Color := 0;
    ELSIF NOT "DB_SortingCtrl".Override_Actuators THEN
-      #Lane2_Busy := ("DB_SortingCtrl".Lane2_State >= 2) OR (NOT #Eff_P2_Back);
-
-      // ---- LANE 1 FSM ----
-      CASE "DB_SortingCtrl".Lane1_State OF
-         0: // Idle -> wait for Pusher 1 home
-            "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
-            IF #Eff_P1_Back THEN
-               "DB_SortingCtrl".Lane1_State := 1;
-            END_IF;
-         1: // Hold Conveyor 1 ONLY if #Push_Req_1 is waiting (NEVER run past Pusher 1!)
-            "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_1 := NOT #Push_Req_1;
-            "DB_SortingCtrl".Cmd_Entry_Conv_1 := (NOT #Push_Req_1) AND (NOT #Push_Req_2) AND (NOT #Lane2_Busy);
-            IF #Push_Req_1 AND #Eff_P1_Back AND (NOT #Lane2_Busy) AND (NOT #Push_Req_2) AND (NOT %I0.7) THEN
-               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-               "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
-               "DB_SortingCtrl".Lane1_State := 2;
-            END_IF;
-         2: // Extending Pusher 1 across to Lane 2 (with 2s jam watchdog)
-            "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_1 := TRUE;
-            "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
-            IF %I0.1 THEN
-               "DB_SortingCtrl".Lane1_State := 3;
-            ELSIF #ExtendWatchdog1.Q THEN
-               "DB_SortingCtrl".Lane1_State := 4;
-            END_IF;
-         3: // Short dwell at front
-            "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_1 := TRUE;
-            "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
-            IF #DwellTimer1.Q THEN
-               "DB_SortingCtrl".Lane1_State := 4;
-            END_IF;
-         4: // Retracting Pusher 1 back home
-            "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
-            IF #Eff_P1_Back THEN
-               #Push_Req_1 := FALSE;
-               #Active_Vis_1 := 0;
-               "DB_SortingCtrl".Lane1_State := 1;
-            END_IF;
-      END_CASE;
-
-      // Re-evaluate Lane 1 IMMEDIATELY so Lane 2 NEVER enters State 2 in the same scan
-      #Lane1_Busy := ("DB_SortingCtrl".Lane1_State >= 2) OR (NOT #Eff_P1_Back);
-
-      // ---- LANE 2 FSM ----
-      CASE "DB_SortingCtrl".Lane2_State OF
-         0:
-            "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
-            IF #Eff_P2_Back THEN
-               "DB_SortingCtrl".Lane2_State := 1;
-            END_IF;
-         1: // Hold Conveyor 2 ONLY if #Push_Req_2 is waiting (NEVER run past Pusher 2!)
-            "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_2 := NOT #Push_Req_2;
-            "DB_SortingCtrl".Cmd_Entry_Conv_2 := (NOT #Push_Req_2) AND (NOT #Push_Req_1) AND (NOT #Lane1_Busy);
-            // If both #Push_Req_1 and #Push_Req_2 occur on exact same tick, Lane 2 goes first once Lane 1 isn't busy
-            IF #Push_Req_2 AND #Eff_P2_Back AND (NOT #Lane1_Busy) AND (NOT %I0.3) THEN
-               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-               "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
-               "DB_SortingCtrl".Lane2_State := 2;
-            END_IF;
-         2:
-            "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_2 := TRUE;
-            "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
-            IF %I0.5 THEN
-               "DB_SortingCtrl".Lane2_State := 3;
-            ELSIF #ExtendWatchdog2.Q THEN
-               "DB_SortingCtrl".Lane2_State := 4;
-            END_IF;
-         3:
-            "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_2 := TRUE;
-            "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
-            IF #DwellTimer2.Q THEN
-               "DB_SortingCtrl".Lane2_State := 4;
-            END_IF;
-         4:
-            "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
-            "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
-            IF #Eff_P2_Back THEN
-               #Push_Req_2 := FALSE;
-               #Active_Vis_2 := 0;
-               "DB_SortingCtrl".Lane2_State := 1;
-            END_IF;
-      END_CASE;
-
-      // Ensure Entry conveyors pause immediately whenever opposite lane starts pushing,
-      // and NEVER override a waiting box (#Push_Req) on the opposite belt!
-      IF "DB_SortingCtrl".Lane2_State >= 2 THEN
-         "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
-         IF NOT #Push_Req_1 THEN
-            "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
-         END_IF;
+      // Guarantee valid active lane (1 or 2)
+      IF (#ActiveLane <> 1) AND (#ActiveLane <> 2) THEN
+         #ActiveLane := 1;
       END_IF;
-      IF "DB_SortingCtrl".Lane1_State >= 2 THEN
+
+      IF #ActiveLane = 1 THEN
+         // LANE 2 IS 100% FROZEN AT ENTRY; EXIT BELT 2 RUNS SO PUSHED BLOCK CLEARS
+         "DB_SortingCtrl".Lane2_State := 1;
          "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
-         IF NOT #Push_Req_2 THEN
-            "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
-         END_IF;
+         "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
+         "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+
+         CASE "DB_SortingCtrl".Lane1_State OF
+            0: // Homing
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+               IF #Eff_P1_Back AND #Eff_P2_Back THEN
+                  "DB_SortingCtrl".Lane1_State := 1;
+               END_IF;
+            1: // Feed ONE block from Lane 1 (wait for Vision + Sensor 1)
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := TRUE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+               IF #S1_Trigger AND #Eff_P1_Back AND #Eff_P2_Back THEN
+                  IF #Eff_Vision_1 > 0 THEN
+                     #Eval_Vis := #Eff_Vision_1;
+                  ELSE
+                     #Eval_Vis := #Lane1_Color;
+                  END_IF;
+                  IF "DB_SortingCtrl".Target_Vision_1 = 1 THEN
+                     #Match_1 := (#Eval_Vis >= 1) AND (#Eval_Vis <= 3);
+                  ELSIF "DB_SortingCtrl".Target_Vision_1 = 4 THEN
+                     #Match_1 := (#Eval_Vis >= 4) AND (#Eval_Vis <= 6);
+                  ELSIF "DB_SortingCtrl".Target_Vision_1 > 0 THEN
+                     #Match_1 := (#Eval_Vis = INT_TO_DINT("DB_SortingCtrl".Target_Vision_1));
+                  ELSE
+                     #Match_1 := FALSE;
+                  END_IF;
+
+                  // Stop Entry 1 IMMEDIATELY so the next block stays behind!
+                  "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+                  IF #Match_1 THEN
+                     "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
+                     "DB_SortingCtrl".Lane1_State := 2;
+                  ELSE
+                     "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+                     "DB_SortingCtrl".Lane1_State := 5;
+                  END_IF;
+               ELSIF #FeedWatchdog1.Q THEN
+                  // No block arrived on Lane 1 within 4s -> give turn to Lane 2
+                  #Lane1_Color := 0;
+                  #ActiveLane := 2;
+                  #FeedWatchdog1(IN := FALSE, PT := T#4000ms);
+               END_IF;
+            2: // Push block across onto empty, moving Conveyor 2
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := TRUE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
+               IF %I0.1 OR #ExtendWatchdog1.Q THEN
+                  "DB_SortingCtrl".Lane1_State := 3;
+               END_IF;
+            3: // Short dwell at front
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := TRUE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := FALSE;
+               IF #DwellTimer1.Q THEN
+                  "DB_SortingCtrl".Lane1_State := 4;
+               END_IF;
+            4: // Retract Pusher 1 home, then hand turn to Lane 2
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+               IF #Eff_P1_Back THEN
+                  #Lane1_Color := 0;
+                  "DB_SortingCtrl".Lane1_State := 1;
+                  #ActiveLane := 2;
+               END_IF;
+            5: // Pass straight down Lane 1 with Entry 1 held stopped, then hand turn to Lane 2
+               "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+               IF #PassClearTimer1.Q OR #PassWatchdog1.Q THEN
+                  #Lane1_Color := 0;
+                  "DB_SortingCtrl".Lane1_State := 1;
+                  #ActiveLane := 2;
+               END_IF;
+         END_CASE;
+      ELSE
+         // #ActiveLane = 2: LANE 1 IS 100% FROZEN AT ENTRY; EXIT BELT 1 RUNS SO PUSHED BLOCK CLEARS
+         "DB_SortingCtrl".Lane1_State := 1;
+         "DB_SortingCtrl".Cmd_Entry_Conv_1 := FALSE;
+         "DB_SortingCtrl".Cmd_Pusher_1 := FALSE;
+         "DB_SortingCtrl".Cmd_Conveyor_1 := TRUE;
+
+         CASE "DB_SortingCtrl".Lane2_State OF
+            0: // Homing
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+               IF #Eff_P1_Back AND #Eff_P2_Back THEN
+                  "DB_SortingCtrl".Lane2_State := 1;
+               END_IF;
+            1: // Feed ONE block from Lane 2 (wait for Vision + Sensor 2)
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := TRUE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+               IF #S2_Trigger AND #Eff_P1_Back AND #Eff_P2_Back THEN
+                  IF #Eff_Vision_2 > 0 THEN
+                     #Eval_Vis := #Eff_Vision_2;
+                  ELSE
+                     #Eval_Vis := #Lane2_Color;
+                  END_IF;
+                  IF "DB_SortingCtrl".Target_Vision_2 = 1 THEN
+                     #Match_2 := (#Eval_Vis >= 1) AND (#Eval_Vis <= 3);
+                  ELSIF "DB_SortingCtrl".Target_Vision_2 = 4 THEN
+                     #Match_2 := (#Eval_Vis >= 4) AND (#Eval_Vis <= 6);
+                  ELSIF "DB_SortingCtrl".Target_Vision_2 > 0 THEN
+                     #Match_2 := (#Eval_Vis = INT_TO_DINT("DB_SortingCtrl".Target_Vision_2));
+                  ELSE
+                     #Match_2 := FALSE;
+                  END_IF;
+
+                  // Stop Entry 2 IMMEDIATELY so the next block stays behind!
+                  "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+                  IF #Match_2 THEN
+                     "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
+                     "DB_SortingCtrl".Lane2_State := 2;
+                  ELSE
+                     "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+                     "DB_SortingCtrl".Lane2_State := 5;
+                  END_IF;
+               ELSIF #FeedWatchdog2.Q THEN
+                  // No block arrived on Lane 2 within 4s -> give turn to Lane 1
+                  #Lane2_Color := 0;
+                  #ActiveLane := 1;
+                  #FeedWatchdog2(IN := FALSE, PT := T#4000ms);
+               END_IF;
+            2: // Push block across onto empty, moving Conveyor 1
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := TRUE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
+               IF %I0.5 OR #ExtendWatchdog2.Q THEN
+                  "DB_SortingCtrl".Lane2_State := 3;
+               END_IF;
+            3: // Short dwell at front
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := TRUE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := FALSE;
+               IF #DwellTimer2.Q THEN
+                  "DB_SortingCtrl".Lane2_State := 4;
+               END_IF;
+            4: // Retract Pusher 2 home, then hand turn to Lane 1
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+               IF #Eff_P2_Back THEN
+                  #Lane2_Color := 0;
+                  "DB_SortingCtrl".Lane2_State := 1;
+                  #ActiveLane := 1;
+               END_IF;
+            5: // Pass straight down Lane 2 with Entry 2 held stopped, then hand turn to Lane 1
+               "DB_SortingCtrl".Cmd_Entry_Conv_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Pusher_2 := FALSE;
+               "DB_SortingCtrl".Cmd_Conveyor_2 := TRUE;
+               IF #PassClearTimer2.Q OR #PassWatchdog2.Q THEN
+                  #Lane2_Color := 0;
+                  "DB_SortingCtrl".Lane2_State := 1;
+                  #ActiveLane := 1;
+               END_IF;
+         END_CASE;
       END_IF;
    ELSE
       // Override_Actuators=TRUE: direct external S7 writes (cyber-physical attack injection)
@@ -463,17 +467,14 @@ BEGIN
    // 4. Physical Safety Conflict Diagnostics
    IF ("DB_SortingCtrl".Cmd_Entry_Conv_1 AND ("DB_SortingCtrl".Cmd_Pusher_1 OR (NOT %I0.2)))
       OR ("DB_SortingCtrl".Cmd_Entry_Conv_2 AND ("DB_SortingCtrl".Cmd_Pusher_2 OR (NOT %I0.6))) THEN
-      // Collision: entry belt feeds box into active pusher arm
       "DB_SortingCtrl".Safety_Conflict_Code := 1;
    ELSIF ("DB_SortingCtrl".Cmd_Pusher_1 AND "DB_SortingCtrl".Cmd_Pusher_2)
       OR ("DB_SortingCtrl".Cmd_Pusher_1 AND (NOT "DB_SortingCtrl".Cmd_Conveyor_2))
       OR ("DB_SortingCtrl".Cmd_Pusher_2 AND (NOT "DB_SortingCtrl".Cmd_Conveyor_1)) THEN
-      // Cross-collision: both pushers extended or target exit conveyor stopped
       "DB_SortingCtrl".Safety_Conflict_Code := 2;
    ELSIF ("DB_SortingCtrl".Push_Dwell_ms < 50) OR ("DB_SortingCtrl".Push_Dwell_ms > 1500)
       OR ("DB_SortingCtrl".Target_Vision_1 < 0) OR ("DB_SortingCtrl".Target_Vision_1 > 9)
       OR ("DB_SortingCtrl".Target_Vision_2 < 0) OR ("DB_SortingCtrl".Target_Vision_2 > 9) THEN
-      // Setpoint / recipe out of safe physical operating envelope
       "DB_SortingCtrl".Safety_Conflict_Code := 3;
    ELSE
       "DB_SortingCtrl".Safety_Conflict_Code := 0;
