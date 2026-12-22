@@ -1,0 +1,18 @@
+{
+  "schema_version": "cyberguard-ot-allowlist-v1",
+  "description": "Deterministic zero-training-data OT/ICS allowlist policy. Replace IPs with your plant HMI, Historian, and Engineering Station addresses.",
+  "enabled": false,
+  "default_deny_unknown_clients": true,
+  "assets": [
+    {
+      "ip": "192.168.10.20",
+      "name": "PLC-S7-1500-Lab",
+      "role": "plc",
+      "allowed_ports": [102],
+      "allowed_clients": ["192.168.10.100", "192.168.10.50"],
+      "allowed_write_clients": ["192.168.10.100"],
+      "allowed_control_clients": ["192.168.10.100"],
+      "allowed_fcs_by_client": {}
+    }
+  ]
+}
