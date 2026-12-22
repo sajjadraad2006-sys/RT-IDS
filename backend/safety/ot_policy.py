@@ -17,12 +17,13 @@ Also emits Suricata EVE JSON-compatible alerts (``event_type="alert"`` with vali
 """
 from __future__ import annotations
 
+import collections
 import dataclasses
 import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 from ..config import BASE_DIR
 from ..detection.features import ICS_OT_PORTS
@@ -53,6 +54,10 @@ _TRAVERSAL_RE = re.compile(
     rb"(?:\.\.[\/\\]|\/etc\/passwd|win\.ini|\.env\b)",
     re.IGNORECASE,
 )
+_CMDI_RE = re.compile(
+    rb"(?:;\s*(?:id|whoami|uname|cat\s+\/|wget\s+http|curl\s+http)|\/bin\/(?:ba)?sh\b|cmd\.exe\b|powershell(?:\.exe)?\s+-|(?:system|passthru|shell_exec)\s*\()",
+    re.IGNORECASE,
+)
 
 _SID_RE = re.compile(r"\bsid\s*:\s*(\d+)\s*;")
 _MSG_RE = re.compile(r'\bmsg\s*:\s*"([^"]+)"\s*;')
@@ -69,6 +74,7 @@ class OTSignatureRule:
     mitre_technique_id: str
     mitre_tactic_id: str
     raw_rule: str
+    audit_only: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -76,6 +82,7 @@ class OTSignatureRule:
             "msg": self.msg,
             "protocol": self.protocol,
             "severity": self.severity,
+            "audit_only": self.audit_only,
             "mitre_technique_id": self.mitre_technique_id,
             "mitre_tactic_id": self.mitre_tactic_id,
         }
@@ -103,14 +110,17 @@ def load_suricata_ot_rules(rules_path: Path | None = None) -> Dict[int, OTSignat
                 km = _KV_RE.match(item)
                 if km:
                     meta_map[km.group(1).lower()] = km.group(2).strip()
+        sev = meta_map.get("severity", "medium").lower()
+        audit_only = meta_map.get("audit_only", "").lower() in ("true", "1", "yes") or sev == "info"
         rules[sid] = OTSignatureRule(
             sid=sid,
             msg=mm.group(1),
             protocol=meta_map.get("protocol", "unknown"),
-            severity=meta_map.get("severity", "medium"),
+            severity=sev,
             mitre_technique_id=meta_map.get("mitre_technique_id", ""),
             mitre_tactic_id=meta_map.get("mitre_tactic_id", ""),
             raw_rule=s,
+            audit_only=audit_only,
         )
     return rules
 
@@ -177,12 +187,45 @@ def _make_eve_alert(
     return out
 
 
-class OTSignatureMatcher:
-    """Built-in payload signature matcher mirroring ``cyberguard_ot_ics.rules``."""
+def _is_s7_password_auth(dst_port: int, payload: bytes) -> bool:
+    """Detect S7comm Userdata (0x07) Security group (0x45) PLC Password subfunction (0x01)."""
+    return (
+        int(dst_port) == 102
+        and len(payload) >= 24
+        and payload[0:2] == b"\x03\x00"
+        and payload[7] == 0x32
+        and payload[8] == 0x07
+        and payload[21:24] == b"\x11\x45\x01"
+    )
 
-    def __init__(self, rules_path: Path | None = None) -> None:
+
+class OTSignatureMatcher:
+    """Built-in payload & lightweight stateful matcher mirroring ``cyberguard_ot_ics.rules``."""
+
+    def __init__(
+        self,
+        rules_path: Path | None = None,
+        *,
+        track_state: bool = True,
+        portscan_min_ports: int = 8,
+        portscan_window_sec: float = 10.0,
+        flood_pps_threshold: int = 320,
+        max_tracked_hosts: int = 10_000,
+    ) -> None:
         self.rules_path = Path(rules_path or DEFAULT_RULES_PATH)
         self.rules = load_suricata_ot_rules(self.rules_path)
+        self.track_state = bool(track_state)
+        self.portscan_min_ports = int(portscan_min_ports)
+        self.portscan_window_sec = float(portscan_window_sec)
+        self.flood_pps_threshold = int(flood_pps_threshold)
+        self.max_tracked_hosts = int(max_tracked_hosts)
+        self.reset_state()
+
+    def reset_state(self) -> None:
+        self._syn_windows: collections.OrderedDict[Tuple[str, str], Deque[Tuple[float, int]]] = collections.OrderedDict()
+        self._syn_cooldown: Dict[Tuple[str, str], float] = {}
+        self._flood_windows: collections.OrderedDict[Tuple[str, str, int], Deque[float]] = collections.OrderedDict()
+        self._flood_cooldown: Dict[Tuple[str, str, int], float] = {}
 
     def _emit(
         self,
@@ -196,6 +239,7 @@ class OTSignatureMatcher:
         detail: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         rule = self.rules.get(sid)
+        audit_only = rule.audit_only if rule else False
         return _make_eve_alert(
             sid=sid,
             msg=rule.msg if rule else f"CyberGuard OT Signature SID {sid}",
@@ -208,9 +252,94 @@ class OTSignatureMatcher:
             dst_port=dst_port,
             proto=proto,
             app_proto=rule.protocol if rule else "unknown",
+            category="OT Write Audit (pair with Allowlist)" if audit_only else "OT/ICS Policy or Signature Violation",
             ts_epoch=ts_epoch,
-            detail=detail,
+            detail={"audit_only": audit_only, **(detail or {})},
         )
+
+    def _update_stateful_rules(
+        self,
+        *,
+        src_ip: str,
+        dst_ip: str,
+        src_port: int,
+        dst_port: int,
+        proto: str,
+        tcp_flags: int,
+        ts_epoch: float | None,
+    ) -> List[Dict[str, Any]]:
+        if not self.track_state or proto.upper() != "TCP":
+            return []
+        now = float(ts_epoch) if ts_epoch is not None else datetime.now(timezone.utc).timestamp()
+        hits: List[Dict[str, Any]] = []
+        dp = int(dst_port)
+        sp = int(src_port)
+
+        # SID 9800037: Multi-port TCP SYN reconnaissance sweep touching >=1 OT port
+        if (tcp_flags & 0x02) and not (tcp_flags & 0x10):
+            skey = (src_ip, dst_ip)
+            sq = self._syn_windows.get(skey)
+            if sq is None:
+                sq = collections.deque()
+                self._syn_windows[skey] = sq
+                while len(self._syn_windows) > self.max_tracked_hosts:
+                    evicted, _ = self._syn_windows.popitem(last=False)
+                    self._syn_cooldown.pop(evicted, None)
+            else:
+                self._syn_windows.move_to_end(skey)
+            cutoff = now - self.portscan_window_sec
+            while sq and sq[0][0] < cutoff:
+                sq.popleft()
+            sq.append((now, dp))
+            unique_ports = {p for _, p in sq}
+            if len(unique_ports) >= self.portscan_min_ports and (unique_ports & ICS_OT_PORTS):
+                if (now - self._syn_cooldown.get(skey, -1e9)) >= self.portscan_window_sec:
+                    self._syn_cooldown[skey] = now
+                    hits.append(
+                        self._emit(
+                            9800037,
+                            src_ip,
+                            dst_ip,
+                            sp,
+                            dp,
+                            proto,
+                            now,
+                            {"unique_dst_ports": len(unique_ports), "ot_ports_hit": sorted(unique_ports & ICS_OT_PORTS)},
+                        )
+                    )
+
+        # SID 9800039: High-rate OT request flood / polling DoS (1-second sliding window)
+        if dp in ICS_OT_PORTS and self.flood_pps_threshold > 0:
+            fkey = (src_ip, dst_ip, dp)
+            fq = self._flood_windows.get(fkey)
+            if fq is None:
+                fq = collections.deque()
+                self._flood_windows[fkey] = fq
+                while len(self._flood_windows) > self.max_tracked_hosts:
+                    evicted, _ = self._flood_windows.popitem(last=False)
+                    self._flood_cooldown.pop(evicted, None)
+            else:
+                self._flood_windows.move_to_end(fkey)
+            cutoff = now - 1.0
+            while fq and fq[0] < cutoff:
+                fq.popleft()
+            fq.append(now)
+            if len(fq) >= self.flood_pps_threshold and (now - self._flood_cooldown.get(fkey, -1e9)) >= 1.0:
+                self._flood_cooldown[fkey] = now
+                hits.append(
+                    self._emit(
+                        9800039,
+                        src_ip,
+                        dst_ip,
+                        sp,
+                        dp,
+                        proto,
+                        now,
+                        {"req_pkts_per_sec": len(fq), "threshold": self.flood_pps_threshold},
+                    )
+                )
+
+        return hits
 
     def match_packet(
         self,
@@ -222,11 +351,20 @@ class OTSignatureMatcher:
         proto: str,
         payload: bytes,
         ts_epoch: float | None = None,
+        tcp_flags: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Match a single L4 packet payload against OT/ICS + HMI web signatures."""
+        """Match a single L4 packet payload (plus optional stateful SYN/flood tracking)."""
+        hits: List[Dict[str, Any]] = self._update_stateful_rules(
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+            src_port=src_port,
+            dst_port=dst_port,
+            proto=proto,
+            tcp_flags=int(tcp_flags),
+            ts_epoch=ts_epoch,
+        )
         if not payload:
-            return []
-        hits: List[Dict[str, Any]] = []
+            return hits
         dp = int(dst_port)
         sp = int(src_port)
         fc, is_read, is_write = parse_ot_payload(sp, dp, payload)
@@ -235,7 +373,9 @@ class OTSignatureMatcher:
         # Only fire server-bound request rules (dst_port is the PLC/HMI service port)
         # 1. S7comm Classic (0x32) & S7comm-Plus (0x72) on TCP/102
         if dp == 102 and payload[0:2] == b"\x03\x00" and len(payload) >= 16:
-            if payload[7] == 0x32 and fc is not None:
+            if _is_s7_password_auth(dp, payload):
+                hits.append(self._emit(9800038, src_ip, dst_ip, sp, dp, proto, ts_epoch, {**detail, "s7_userdata": "0x45/0x01"}))
+            elif payload[7] == 0x32 and fc is not None:
                 s7_sid = {
                     0x29: 9800001,
                     0x28: 9800002,
@@ -325,11 +465,15 @@ class OTSignatureMatcher:
                 hits.append(self._emit(9800035, src_ip, dst_ip, sp, dp, proto, ts_epoch, {"vector": "xss"}))
             if _TRAVERSAL_RE.search(payload):
                 hits.append(self._emit(9800036, src_ip, dst_ip, sp, dp, proto, ts_epoch, {"vector": "path_traversal"}))
+            if _CMDI_RE.search(payload):
+                hits.append(self._emit(9800040, src_ip, dst_ip, sp, dp, proto, ts_epoch, {"vector": "cmd_injection"}))
 
         return hits
 
 
 def _is_control_command(src_port: int, dst_port: int, fc: Optional[int], payload: bytes) -> bool:
+    if _is_s7_password_auth(dst_port, payload):
+        return True
     if fc is None:
         return False
     dp = int(dst_port)
@@ -638,12 +782,17 @@ def scan_pcap_with_ot_policy(
     import scapy.all as scapy
 
     sig_matcher = matcher or OTSignatureMatcher()
+    if hasattr(sig_matcher, "reset_state"):
+        sig_matcher.reset_state()
     packets_scanned = 0
     signature_alerts: List[Dict[str, Any]] = []
     allowlist_alerts: List[Dict[str, Any]] = []
     dedup_sig: Dict[Tuple[int, str, str, int], float] = {}
     dedup_pol: Dict[Tuple[int, str, str, int], float] = {}
     counts_by_sid: Dict[int, int] = {}
+    counts_by_severity: Dict[str, int] = {}
+    actionable_matches = 0
+    audit_write_events = 0
 
     with scapy.PcapReader(str(pcap_path)) as reader:
         for pkt in reader:
@@ -656,9 +805,11 @@ def scan_pcap_with_ot_policy(
             if pkt.haslayer(scapy.TCP):
                 l4 = pkt[scapy.TCP]
                 proto = "TCP"
+                tcp_flags = int(l4.flags)
             elif pkt.haslayer(scapy.UDP):
                 l4 = pkt[scapy.UDP]
                 proto = "UDP"
+                tcp_flags = 0
             else:
                 continue
             payload = bytes(l4.payload) if l4.payload else b""
@@ -666,10 +817,25 @@ def scan_pcap_with_ot_policy(
             sp, dp = int(l4.sport), int(l4.dport)
 
             for ev in sig_matcher.match_packet(
-                src_ip=ip.src, dst_ip=ip.dst, src_port=sp, dst_port=dp, proto=proto, payload=payload, ts_epoch=ts
+                src_ip=ip.src,
+                dst_ip=ip.dst,
+                src_port=sp,
+                dst_port=dp,
+                proto=proto,
+                payload=payload,
+                ts_epoch=ts,
+                tcp_flags=tcp_flags,
             ):
                 sid = int(ev["alert"]["signature_id"])
+                ot_meta = ev.get("cyberguard_ot", {})
+                sev = str(ot_meta.get("severity", "medium")).lower()
+                is_audit = bool(ot_meta.get("audit_only", False)) or sev == "info"
                 counts_by_sid[sid] = counts_by_sid.get(sid, 0) + 1
+                counts_by_severity[sev] = counts_by_severity.get(sev, 0) + 1
+                if is_audit:
+                    audit_write_events += 1
+                else:
+                    actionable_matches += 1
                 key = (sid, ip.src, ip.dst, dp)
                 if (ts - dedup_sig.get(key, -1e9)) >= 1.0 and len(signature_alerts) < max_alerts:
                     dedup_sig[key] = ts
@@ -680,7 +846,9 @@ def scan_pcap_with_ot_policy(
                     src_ip=ip.src, dst_ip=ip.dst, src_port=sp, dst_port=dp, proto=proto, payload=payload, ts_epoch=ts
                 ):
                     sid = int(ev["alert"]["signature_id"])
+                    sev = str(ev.get("cyberguard_ot", {}).get("severity", "critical")).lower()
                     counts_by_sid[sid] = counts_by_sid.get(sid, 0) + 1
+                    counts_by_severity[sev] = counts_by_severity.get(sev, 0) + 1
                     key = (sid, ip.src, ip.dst, dp)
                     if (ts - dedup_pol.get(key, -1e9)) >= 1.0 and len(allowlist_alerts) < max_alerts:
                         dedup_pol[key] = ts
@@ -691,8 +859,11 @@ def scan_pcap_with_ot_policy(
         "packets_scanned": packets_scanned,
         "rules_loaded": len(sig_matcher.rules),
         "allowlist_enabled": bool(allowlist and allowlist.enabled),
-        "total_signature_matches": sum(v for k, v in counts_by_sid.items() if k < 9800090),
+        "actionable_signature_matches": actionable_matches,
+        "audit_write_events": audit_write_events,
+        "total_signature_matches": actionable_matches + audit_write_events,
         "total_allowlist_violations": sum(v for k, v in counts_by_sid.items() if k >= 9800090),
+        "counts_by_severity": dict(sorted(counts_by_severity.items())),
         "counts_by_sid": {str(k): v for k, v in sorted(counts_by_sid.items())},
         "signature_alerts": signature_alerts,
         "allowlist_alerts": allowlist_alerts,

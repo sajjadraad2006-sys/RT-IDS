@@ -22,7 +22,7 @@ from backend.suricata.parser import iter_eve_stream
 
 def test_suricata_ot_rules_pack_metadata_and_uniqueness():
     rules = load_suricata_ot_rules(DEFAULT_RULES_PATH)
-    assert len(rules) == 37
+    assert len(rules) == 40
     tech_re = re.compile(r"^T\d{4}(?:\.\d{3})?$")
     tact_re = re.compile(r"^TA\d{4}$")
     for sid, r in rules.items():
@@ -30,6 +30,13 @@ def test_suricata_ot_rules_pack_metadata_and_uniqueness():
         assert r.msg
         assert tech_re.match(r.mitre_technique_id), f"bad technique on SID {sid}: {r.mitre_technique_id}"
         assert tact_re.match(r.mitre_tactic_id), f"bad tactic on SID {sid}: {r.mitre_tactic_id}"
+    # Routine write rules are tuned to info/audit_only to prevent benign HMI false positives
+    for audit_sid in (9800007, 9800008, 9800010, 9800011, 9800013, 9800014, 9800015, 9800024, 9800030, 9800032):
+        assert rules[audit_sid].audit_only is True
+        assert rules[audit_sid].severity == "info"
+    # High-impact rules stay actionable
+    for crit_sid in (9800001, 9800003, 9800012, 9800016, 9800018, 9800025, 9800031, 9800033, 9800034, 9800037, 9800038, 9800039, 9800040):
+        assert rules[crit_sid].audit_only is False
 
 
 def test_signature_matcher_multi_protocol_and_hmi_web():
@@ -95,6 +102,57 @@ def test_signature_matcher_multi_protocol_and_hmi_web():
     assert [h["alert"]["signature_id"] for h in m.match_packet(src_ip="10.0.0.99", dst_ip="192.168.10.5", src_port=51000, dst_port=80, proto="TCP", payload=xss)] == [9800035]
     trav = b"GET /static/../../etc/passwd HTTP/1.1\r\nHost: hmi\r\n\r\n"
     assert [h["alert"]["signature_id"] for h in m.match_packet(src_ip="10.0.0.99", dst_ip="192.168.10.5", src_port=51000, dst_port=80, proto="TCP", payload=trav)] == [9800036]
+    cmdi = b"GET /cgi-bin/diag?host=127.0.0.1;whoami HTTP/1.1\r\nHost: hmi\r\n\r\n"
+    assert [h["alert"]["signature_id"] for h in m.match_packet(src_ip="10.0.0.99", dst_ip="192.168.10.5", src_port=51000, dst_port=80, proto="TCP", payload=cmdi)] == [9800040]
+
+    # S7comm Security / Password Auth (Userdata 0x07, group 0x45, subfunc 0x01)
+    s7_auth = bytes.fromhex("0300002502f0803207000006000008000c0001120411450100ff090008213a1b1d6e681b1d")
+    assert [h["alert"]["signature_id"] for h in m.match_packet(src_ip="10.0.0.99", dst_ip="192.168.10.20", src_port=49254, dst_port=102, proto="TCP", payload=s7_auth)] == [9800038]
+
+
+def test_stateful_ot_portscan_and_flood_and_auth_allowlist():
+    m = OTSignatureMatcher(DEFAULT_RULES_PATH, portscan_min_ports=8, portscan_window_sec=10.0, flood_pps_threshold=320)
+
+    # Portscan touching 8 ports including TCP/102 -> SID 9800037 emitted once
+    scan_hits = []
+    for i, dp in enumerate([21, 22, 23, 80, 102, 135, 443, 502, 8080]):
+        scan_hits.extend(
+            m.match_packet(
+                src_ip="10.0.0.99",
+                dst_ip="192.168.10.20",
+                src_port=50000 + i,
+                dst_port=dp,
+                proto="TCP",
+                payload=b"",
+                ts_epoch=100.0 + i * 0.1,
+                tcp_flags=0x02,
+            )
+        )
+    assert [h["alert"]["signature_id"] for h in scan_hits] == [9800037]
+
+    # 250 OT packets/sec -> clean; 320 OT packets/sec -> SID 9800039
+    m.reset_state()
+    flood_hits = []
+    for i in range(250):
+        flood_hits.extend(
+            m.match_packet(src_ip="10.0.0.10", dst_ip="192.168.10.20", src_port=50001, dst_port=102, proto="TCP", payload=b"", ts_epoch=200.0 + i * 0.003, tcp_flags=0x18)
+        )
+    assert flood_hits == []
+    m.reset_state()
+    for i in range(325):
+        flood_hits.extend(
+            m.match_packet(src_ip="10.0.0.99", dst_ip="192.168.10.20", src_port=50001, dst_port=102, proto="TCP", payload=b"", ts_epoch=300.0 + i * 0.002, tcp_flags=0x18)
+        )
+    assert [h["alert"]["signature_id"] for h in flood_hits] == [9800039]
+
+    # S7 AuthPassword must be blocked as UNAUTHORIZED_CONTROL_CMD for read-only HMI
+    pol = OTAllowlistPolicy(
+        enabled=True,
+        assets=[OTAssetPolicy(ip="192.168.10.20", name="PLC", allowed_ports={102}, allowed_clients={"192.168.10.50"})],
+    )
+    s7_auth = bytes.fromhex("0300002502f0803207000006000008000c0001120411450100ff090008213a1b1d6e681b1d")
+    viols = pol.evaluate_packet(src_ip="192.168.10.50", dst_ip="192.168.10.20", src_port=49254, dst_port=102, proto="TCP", payload=s7_auth)
+    assert 9800092 in [v["alert"]["signature_id"] for v in viols]
 
 
 def test_allowlist_policy_enforces_client_write_control_and_roundtrip(tmp_path: Path):
@@ -135,7 +193,7 @@ def test_ot_policy_api_endpoints():
     client = TestClient(app)
     r = client.get("/api/ot-policy/rules")
     assert r.status_code == 200
-    assert r.json()["count"] == 37
+    assert r.json()["count"] == 40
 
     r2 = client.get("/api/ot-policy/allowlist")
     assert r2.status_code == 200

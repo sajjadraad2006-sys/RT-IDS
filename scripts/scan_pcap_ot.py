@@ -51,13 +51,19 @@ def main() -> None:
     )
     print(
         f"[Scan] {args.pcap.name}: packets={report['packets_scanned']} rules={report['rules_loaded']} "
-        f"sig_matches={report['total_signature_matches']} allowlist_violations={report['total_allowlist_violations']}"
+        f"actionable={report['actionable_signature_matches']} audit_writes={report['audit_write_events']} "
+        f"allowlist_violations={report['total_allowlist_violations']}"
     )
     if report["counts_by_sid"]:
         print("  SID counts:", report["counts_by_sid"])
-    for ev in (report["signature_alerts"] + report["allowlist_alerts"])[:10]:
+    if report.get("counts_by_severity"):
+        print("  Severity counts:", report["counts_by_severity"])
+    actionable = [ev for ev in report["signature_alerts"] if not ev.get("cyberguard_ot", {}).get("audit_only")]
+    audits = [ev for ev in report["signature_alerts"] if ev.get("cyberguard_ot", {}).get("audit_only")]
+    for ev in (actionable + report["allowlist_alerts"] + audits)[:12]:
         a = ev["alert"]
-        print(f"  - [SID {a['signature_id']}] {a['signature']} ({ev['src_ip']} -> {ev['dest_ip']}:{ev['dest_port']})")
+        sev = ev.get("cyberguard_ot", {}).get("severity", "?")
+        print(f"  - [{sev.upper()}] [SID {a['signature_id']}] {a['signature']} ({ev['src_ip']} -> {ev['dest_ip']}:{ev['dest_port']})")
     if args.json_out is not None:
         args.json_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"[Scan] Wrote JSON report to {args.json_out}")

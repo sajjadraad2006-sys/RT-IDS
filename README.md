@@ -61,6 +61,37 @@ Trained via `python scripts/prepare_v4_pcap_caches.py` + `python scripts/train_u
 
 ---
 
+## Universal PLC/ICS Extension (`feat/universal-plc-ics-v7` — Zero-Data OT Rules v2 + `candidate-universal-ics-v9`)
+
+To reduce dependence on hard-to-collect PLC attack captures across arbitrary plants (boiler, conveyor, pick-and-place, warehouse), CyberGuard now combines three complementary layers:
+
+1. **Zero-Training-Data Suricata OT/ICS Rule Pack v2 (`40` rules) + Deterministic Allowlist ([`docs/SURICATA_OT_RULES.md`](docs/SURICATA_OT_RULES.md)):**
+   - [`data/rules/cyberguard_ot_ics.rules`](data/rules/cyberguard_ot_ics.rules) (`SID 9800001..9800040`) covers **S7comm / S7comm-Plus**, **Modbus/TCP**, **DNP3**, **EtherNet/IP CIP**, **IEC-60870-5-104**, **BACnet/IP**, **Omron FINS**, **S7 Password Auth (`0x45/0x01`, `SID 9800038`)**, **HMI Web (`SQLi`, `XSS`, `Path Traversal`, `CmdI/Webshell`)**, and **stateful OT SYN sweep (`SID 9800037`) & high-rate OT flood (`>=320 req/s`, `SID 9800039`)**.
+   - Runs natively on **Linux Suricata 7.x+** AND offline on **Windows without Suricata installed** via [`backend/safety/ot_policy.py`](backend/safety/ot_policy.py) (`OTSignatureMatcher` + `OTAllowlistPolicy`), exposed at `/api/ot-policy/*`, `scripts/scan_pcap_ot.py`, and wired into `LiveFlowWorker`.
+   - Routine PLC writes are tuned to `severity info` / `audit_only true` (paired with `OTAllowlistPolicy` `SID 9800090..9800094`).
+   - **Verified on 19 real PCAPs (`python scripts/eval_ot_layers.py`, [`data/rules/ot_rules_v2_eval.json`](data/rules/ot_rules_v2_eval.json)):**
+     - **8 Benign captures (`253,058` packets, incl. WinCC S400, ITI Plant1, Plants A/B/D, 4SICS Day 2, AIT HTTP):** **`0` actionable false positives** (routine writes logged cleanly as `audit_only`).
+     - **11 Attack captures (S7 Stop, TIA OB1/HW Download, S7 AuthPassword, EIP Firmware/Control, Plant A/B Portscan, Plant A/B Flood):** **`11/11` caught** (`actionable > 0`).
+2. **Class-Balanced Multi-Plant ML Bundle (`candidate-universal-ics-v9`, `production_approved: false`, `evaluation_only: true`):**
+   - Active in [`backend/api/plc_lab.py`](backend/api/plc_lab.py); trained on `133,218` rows across 15 ICS/OT ports (`universal_v9_report.json`):
+     - `Plant A LevelControl (n=932)`: `F1 = 0.9685` · `FPR = 5.77%` · `Macro F1 = 0.9279`
+     - `Plant B PickPlace v8 (n=1,532)`: `F1 = 0.9712` · `FPR = 12.06%` · `Macro F1 = 0.7224`
+     - `Plant D Warehouse (n=186)`: `F1 = 0.8400` · `FPR = 3.03%` · `Macro F1 = 0.8029`
+     - `KIT S7-1512/1516 (n=3,189)`: `F1 = 0.9711` · `FPR = 0.13%` · `Macro F1 = 0.9851`
+     - `QUT S7comm 2017 (n=721)`: `F1 = 0.8571` · `FPR = 12.27%` · `Macro F1 = 0.8523`
+     - `Lemay Modbus 2016 (n=2,243)`: `F1 = 0.8000` · `FPR = 0.18%` · `Macro F1 = 0.7138`
+     - `CIC Modbus 2023 (n=12,000)`: `F1 = 0.9923` · `FPR = 0.14%` · `Macro F1 = 0.9955`
+     - `Edge-IIoTset (n=15,210)`: `F1 = 0.9974` · `FPR = 0.52%` · `Macro F1 = 0.9750`
+     - `IT/IoT unified_v4 (n=29,167)`: `F1 = 0.9691` · `FPR = 9.83%` · `Macro F1 = 0.9476`
+     - `4SICS Day 2 (Zero-Shot, n=5,000)`: `FPR = 1.68%` · `Macro F1 = 0.9994`
+     - `ITI EtherNet/IP PLC Attacks (OOD, n=159)`: `F1 = 0.7909` · `FPR = 0.00%`
+3. **`PhysicalTwinMonitor` (Data-Driven Cross-Sensor Residual Monitor):**
+   - Catches syntactically valid writes from authorized HMIs/engineering stations (LOO Ridge + Lag-1 AR + dual-scale causal EWMA) that neither signatures nor allowlists can see.
+
+> **Honest Scope:** Zero-data rules + allowlists eliminate routine HMI write noise and catch known control/auth/web/recon/flood attacks immediately; `v9` handles flow anomalies & low-rate floods (`<320 req/s`); `PhysicalTwinMonitor` covers semantic physics tampering from authorized IPs. All candidate ML bundles remain `production_approved: false`.
+
+---
+
 ## Measured Multi-Year Benchmark (`candidate-unified-2017-2024-v3`, Pipeline v2)
 
 Trained via `python scripts/prepare_external_caches.py` + `python scripts/train_unified_v3.py` across **125 verified captures** spanning **CICIDS2017** (8 CSVs), **CSE-CIC-IDS2018** (9 CSVs), **CICDDoS2019** (18 CSVs), **IoT-23** (14 PCAP scenarios + `conn.log.labeled`), **HIKARI-2021/2022** (2 encrypted flow CSVs), **CICIoT2023** (27 in-scope + 3 OOD-only raw PCAPs extracted via [`pcap_extractor.py`](backend/detection/pcap_extractor.py)), and **CICIoMT2024** (49 in-scope + 2 OOD-only CICFlowMeter CSVs) using **only the 32 canonical flow features** (microseconds):

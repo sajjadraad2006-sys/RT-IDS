@@ -212,9 +212,9 @@ class LiveFlowWorker:
         persist_records: List[AlertRecord] = []
         now = time.time()
 
+        ot_policy = self._get_ot_allowlist()
         for alert, flow_input in zip(batch_results, batch):
             alert = self.scan_correlator.correlate_alert(alert, flow_input, timestamp=now)
-            ot_policy = self._get_ot_allowlist()
             if ot_policy is not None and ot_policy.enabled:
                 pol_hits = ot_policy.evaluate_flow(flow_input)
                 if pol_hits:
