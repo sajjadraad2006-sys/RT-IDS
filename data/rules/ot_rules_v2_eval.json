@@ -1,0 +1,285 @@
+{
+  "rules_loaded": 40,
+  "benign_actionable_total": 0,
+  "attack_detected": 11,
+  "attack_total": 11,
+  "results": [
+    {
+      "kind": "BENIGN",
+      "label": "snap7_s300_readVar",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/snap7_s300_readVar.pcapng",
+      "packets_scanned": 2,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 0,
+      "counts_by_severity": {},
+      "counts_by_sid": {}
+    },
+    {
+      "kind": "BENIGN",
+      "label": "wincc_s400_production",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/wincc_s400_production.pcapng",
+      "packets_scanned": 1658,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 27,
+      "counts_by_severity": {
+        "info": 27
+      },
+      "counts_by_sid": {
+        "9800007": 27
+      }
+    },
+    {
+      "kind": "BENIGN",
+      "label": "iti_plant1_multiprotocol",
+      "pcap": "data/datasets/external/public_plc_pcaps/iti_combined/Plant1.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 2070,
+      "counts_by_severity": {
+        "info": 2070
+      },
+      "counts_by_sid": {
+        "9800007": 520,
+        "9800013": 1545,
+        "9800014": 5
+      }
+    },
+    {
+      "kind": "BENIGN",
+      "label": "plant_a_steady",
+      "pcap": "data/datasets/ics_level_control_v2/eval_heldout/eval_benign_steady.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 5885,
+      "counts_by_severity": {
+        "info": 5885
+      },
+      "counts_by_sid": {
+        "9800007": 5885
+      }
+    },
+    {
+      "kind": "BENIGN",
+      "label": "plant_b_train_benign_1",
+      "pcap": "data/datasets/ics_plant_b_pickplace/extended/train_benign_1.pcap",
+      "packets_scanned": 33613,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 2422,
+      "counts_by_severity": {
+        "info": 2422
+      },
+      "counts_by_sid": {
+        "9800007": 2422
+      }
+    },
+    {
+      "kind": "BENIGN",
+      "label": "plant_d_warehouse",
+      "pcap": "data/datasets/ics_plant_d_warehouse/benign_warehouse_normal.pcap",
+      "packets_scanned": 17785,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 1376,
+      "counts_by_severity": {
+        "info": 1376
+      },
+      "counts_by_sid": {
+        "9800007": 1376
+      }
+    },
+    {
+      "kind": "BENIGN",
+      "label": "4sics_day2_sample50k",
+      "pcap": "data/datasets/external/4sics/4SICS-GeekLounge-151021.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 0,
+      "counts_by_severity": {},
+      "counts_by_sid": {}
+    },
+    {
+      "kind": "BENIGN",
+      "label": "ait_webserver_day1_50k",
+      "pcap": "data/datasets/independent_pcap_eval/ait_webserver_day1.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 0,
+      "audit_write_events": 0,
+      "counts_by_severity": {},
+      "counts_by_sid": {}
+    },
+    {
+      "kind": "ATTACK",
+      "label": "step7_s300_stop",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/step7_s300_stop.pcapng",
+      "packets_scanned": 4,
+      "actionable_signature_matches": 1,
+      "audit_write_events": 0,
+      "counts_by_severity": {
+        "critical": 1
+      },
+      "counts_by_sid": {
+        "9800001": 1
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "snap7_s300_stop",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/snap7_s300_stop.pcapng",
+      "packets_scanned": 2,
+      "actionable_signature_matches": 1,
+      "audit_write_events": 0,
+      "counts_by_severity": {
+        "critical": 1
+      },
+      "counts_by_sid": {
+        "9800001": 1
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "tia_s300_downloadOb1",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/tia_s300_downloadOb1.pcapng",
+      "packets_scanned": 106,
+      "actionable_signature_matches": 5,
+      "audit_write_events": 0,
+      "counts_by_severity": {
+        "critical": 4,
+        "high": 1
+      },
+      "counts_by_sid": {
+        "9800002": 1,
+        "9800003": 1,
+        "9800004": 2,
+        "9800005": 1
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "tia_s300_downloadHwConfig",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/tia_s300_downloadHwConfig.pcapng",
+      "packets_scanned": 154,
+      "actionable_signature_matches": 40,
+      "audit_write_events": 0,
+      "counts_by_severity": {
+        "critical": 33,
+        "high": 7
+      },
+      "counts_by_sid": {
+        "9800001": 1,
+        "9800002": 12,
+        "9800003": 7,
+        "9800004": 13,
+        "9800005": 7
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "step7_s300_AuthPassword",
+      "pcap": "data/datasets/external/public_plc_pcaps/gymgit_s7/step7_s300_AuthPassword.pcapng",
+      "packets_scanned": 6,
+      "actionable_signature_matches": 1,
+      "audit_write_events": 0,
+      "counts_by_severity": {
+        "high": 1
+      },
+      "counts_by_sid": {
+        "9800038": 1
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "eip_firmware_change",
+      "pcap": "data/datasets/external/public_plc_pcaps/iti_eip/EIP-FirmwareChange.pcap",
+      "packets_scanned": 10727,
+      "actionable_signature_matches": 1,
+      "audit_write_events": 5243,
+      "counts_by_severity": {
+        "critical": 1,
+        "info": 5243
+      },
+      "counts_by_sid": {
+        "9800024": 5243,
+        "9800025": 1
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "eip_control_proto",
+      "pcap": "data/datasets/external/public_plc_pcaps/iti_eip/EIP-ControlProtocolChangeAttempt.pcap",
+      "packets_scanned": 3597,
+      "actionable_signature_matches": 3,
+      "audit_write_events": 5,
+      "counts_by_severity": {
+        "critical": 3,
+        "info": 5
+      },
+      "counts_by_sid": {
+        "9800024": 5,
+        "9800025": 3
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "plant_a_portscan",
+      "pcap": "data/datasets/ics_level_control_v2/eval_heldout/eval_portscan.pcap",
+      "packets_scanned": 41879,
+      "actionable_signature_matches": 2,
+      "audit_write_events": 4839,
+      "counts_by_severity": {
+        "info": 4839,
+        "medium": 2
+      },
+      "counts_by_sid": {
+        "9800007": 4839,
+        "9800037": 2
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "plant_b_portscan",
+      "pcap": "data/datasets/ics_plant_b_pickplace/extended/test_attack_portscan_1.pcap",
+      "packets_scanned": 17958,
+      "actionable_signature_matches": 4,
+      "audit_write_events": 1279,
+      "counts_by_severity": {
+        "info": 1279,
+        "medium": 4
+      },
+      "counts_by_sid": {
+        "9800007": 1279,
+        "9800037": 4
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "plant_a_flood",
+      "pcap": "data/datasets/ics_level_control_v2/eval_heldout/eval_query_flood.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 40,
+      "audit_write_events": 5112,
+      "counts_by_severity": {
+        "high": 40,
+        "info": 5112
+      },
+      "counts_by_sid": {
+        "9800007": 5112,
+        "9800039": 40
+      }
+    },
+    {
+      "kind": "ATTACK",
+      "label": "plant_b_flood_50k",
+      "pcap": "data/datasets/ics_plant_b_pickplace/extended/test_attack_flood_1.pcap",
+      "packets_scanned": 50000,
+      "actionable_signature_matches": 13,
+      "audit_write_events": 636,
+      "counts_by_severity": {
+        "high": 13,
+        "info": 636
+      },
+      "counts_by_sid": {
+        "9800007": 636,
+        "9800039": 13
+      }
+    }
+  ]
+}

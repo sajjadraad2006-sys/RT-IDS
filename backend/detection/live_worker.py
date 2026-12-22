@@ -60,6 +60,19 @@ class LiveFlowWorker:
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        self._ot_policy_cache: Optional[Any] = None
+        self._ot_policy_mtime: float = -1.0
+
+    def _get_ot_allowlist(self):
+        from ..safety.ot_policy import DEFAULT_ALLOWLIST_PATH, OTAllowlistPolicy
+        try:
+            mtime = DEFAULT_ALLOWLIST_PATH.stat().st_mtime if DEFAULT_ALLOWLIST_PATH.exists() else 0.0
+        except OSError:
+            mtime = 0.0
+        if self._ot_policy_cache is None or mtime != self._ot_policy_mtime:
+            self._ot_policy_cache = OTAllowlistPolicy.load(DEFAULT_ALLOWLIST_PATH)
+            self._ot_policy_mtime = mtime
+        return self._ot_policy_cache
 
     def set_pipeline_getter(self, getter: Callable[[], DetectionPipeline]) -> None:
         """Set or update the pipeline resolver callable."""
@@ -199,8 +212,30 @@ class LiveFlowWorker:
         persist_records: List[AlertRecord] = []
         now = time.time()
 
+        ot_policy = self._get_ot_allowlist()
         for alert, flow_input in zip(batch_results, batch):
             alert = self.scan_correlator.correlate_alert(alert, flow_input, timestamp=now)
+            if ot_policy is not None and ot_policy.enabled:
+                pol_hits = ot_policy.evaluate_flow(flow_input)
+                if pol_hits:
+                    top = pol_hits[0]
+                    top_meta = top.get("alert", {}).get("metadata", {})
+                    techs = list(top_meta.get("mitre_technique_id", []))
+                    sev = str(top.get("cyberguard_ot", {}).get("severity", "critical"))
+                    viol = str(top.get("cyberguard_ot", {}).get("violation", "OT_ALLOWLIST_VIOLATION"))
+                    alert = Alert(
+                        severity=sev,
+                        type=viol,
+                        confidence=1.0,
+                        anomaly_score=max(float(alert.anomaly_score or 0.0), 10.0),
+                        stage="ot_allowlist",
+                        route="known_attack",
+                        mitre_techniques=techs or list(alert.mitre_techniques or []),
+                        evidence={
+                            **(alert.evidence if isinstance(alert.evidence, dict) else {}),
+                            "ot_allowlist_violations": [h["alert"]["signature"] for h in pol_hits],
+                        },
+                    )
             if alert.route == "benign":
                 continue
 

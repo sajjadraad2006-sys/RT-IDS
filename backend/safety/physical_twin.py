@@ -61,6 +61,10 @@ class PhysicalTwinMonitor:
         self._pers_median: float | None = None
         self._pers_mad: float = 1.0
         self._pers_p99: float | None = None
+        self._pers_slow_alpha: float = 0.025
+        self._pers_slow_median: float | None = None
+        self._pers_slow_mad: float = 1.0
+        self._pers_slow_p99: float | None = None
         self._res_p99: float = 2.5
         self._env_low: np.ndarray | None = None
         self._env_high: np.ndarray | None = None
@@ -164,6 +168,17 @@ class PhysicalTwinMonitor:
         pers_z = np.maximum(0.0, (pers_raw - self._pers_median) / self._pers_mad)
         self._pers_p99 = max(float(np.percentile(pers_z, 99.5)), 1.0)
 
+        # Slower drift EWMA catches gradual ramp/bias attacks across boilers, tanks, and conveyors
+        pers_slow_raw = _causal_ewma(loo_z, self._pers_slow_alpha)
+        self._pers_slow_median = float(np.median(pers_slow_raw))
+        self._pers_slow_mad = max(
+            float(np.median(np.abs(pers_slow_raw - self._pers_slow_median))) * 1.4826,
+            0.25 * float(np.percentile(pers_slow_raw, 90.0)),
+            0.05,
+        )
+        pers_slow_z = np.maximum(0.0, (pers_slow_raw - self._pers_slow_median) / self._pers_slow_mad)
+        self._pers_slow_p99 = max(float(np.percentile(pers_slow_z, 99.8)), 1.0)
+
         # 3. Safe operating envelope per channel
         q_low = np.percentile(X, 0.1, axis=0)
         q_high = np.percentile(X, 99.9, axis=0)
@@ -173,12 +188,9 @@ class PhysicalTwinMonitor:
         self._env_low = q_low - margin
         self._env_high = q_high + margin
 
-        # 4. Identify actuator command (*D) vs valve/sensor position (*Z) pairs
-        name_to_idx = {name: i for i, name in enumerate(self.feature_names)}
-        self._cmd_pos_pairs = []
-        for idx, name in enumerate(self.feature_names):
-            if name.endswith("D") and (name[:-1] + "Z") in name_to_idx:
-                self._cmd_pos_pairs.append((idx, name_to_idx[name[:-1] + "Z"]))
+        # 4. Plant-agnostic actuator command vs feedback/position pair detection
+        #    Supports HAI (*D/*Z) and standard PLC conventions (cmd_X / fb_X / pos_X / X_cmd / X_pos).
+        self._cmd_pos_pairs = self._detect_cmd_pos_pairs(self.feature_names)
         if self._cmd_pos_pairs:
             bounds = []
             for d_idx, z_idx in self._cmd_pos_pairs:
@@ -190,6 +202,41 @@ class PhysicalTwinMonitor:
 
         self.fitted = True
         return self
+
+    @staticmethod
+    def _detect_cmd_pos_pairs(feature_names: list[str]) -> list[tuple[int, int]]:
+        """Detect actuator command vs feedback/position column pairs across PLC naming styles."""
+        name_to_idx = {name: i for i, name in enumerate(feature_names)}
+        lower_to_idx = {name.lower(): i for i, name in enumerate(feature_names)}
+        seen: set[tuple[int, int]] = set()
+        pairs: list[tuple[int, int]] = []
+        for idx, name in enumerate(feature_names):
+            candidates: list[int] = []
+            if name.endswith("D") and (name[:-1] + "Z") in name_to_idx:
+                candidates.append(name_to_idx[name[:-1] + "Z"])
+            low = name.lower()
+            if low.startswith("cmd_"):
+                stem = low[4:]
+                for prefix in ("pos_", "fb_", "actual_", "state_", "meas_"):
+                    if (prefix + stem) in lower_to_idx:
+                        candidates.append(lower_to_idx[prefix + stem])
+                for suffix in ("_pos", "_fb", "_actual", "_state", "_meas"):
+                    if (stem + suffix) in lower_to_idx:
+                        candidates.append(lower_to_idx[stem + suffix])
+            elif low.endswith("_cmd"):
+                stem = low[:-4]
+                for suffix in ("_pos", "_fb", "_actual", "_state", "_meas"):
+                    if (stem + suffix) in lower_to_idx:
+                        candidates.append(lower_to_idx[stem + suffix])
+                for prefix in ("pos_", "fb_", "actual_"):
+                    if (prefix + stem) in lower_to_idx:
+                        candidates.append(lower_to_idx[prefix + stem])
+            for fb_idx in candidates:
+                pair = (idx, fb_idx)
+                if fb_idx != idx and pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+        return pairs
 
     def score_sequence(self, X_seq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Score a sequential plant telemetry matrix into ``(physical_residual_score, actuation_safety_conflict)``."""
@@ -266,6 +313,11 @@ class PhysicalTwinMonitor:
             pers_z = np.maximum(0.0, (pers_raw - self._pers_median) / max(self._pers_mad, 1e-6))
             pers_scaled = 2.0 * pers_z / max(self._pers_p99, 1.0)
             scaled = np.maximum(scaled, pers_scaled)
+        if self._pers_slow_median is not None and self._pers_slow_p99 is not None and n >= 25:
+            slow_raw = _causal_ewma(loo_z, self._pers_slow_alpha)
+            slow_z = np.maximum(0.0, (slow_raw - self._pers_slow_median) / max(self._pers_slow_mad, 1e-6))
+            slow_scaled = 2.0 * slow_z / max(self._pers_slow_p99, 1.0)
+            scaled = np.maximum(scaled, slow_scaled)
         residuals = np.clip(scaled, 0.0, 1e6).astype(np.float32)
         return residuals, conflicts
 
@@ -315,6 +367,10 @@ class PhysicalTwinMonitor:
                 "pers_median": self._pers_median,
                 "pers_mad": self._pers_mad,
                 "pers_p99": self._pers_p99,
+                "pers_slow_alpha": self._pers_slow_alpha,
+                "pers_slow_median": self._pers_slow_median,
+                "pers_slow_mad": self._pers_slow_mad,
+                "pers_slow_p99": self._pers_slow_p99,
                 "res_p99": self._res_p99,
                 "env_low": self._env_low,
                 "env_high": self._env_high,
@@ -349,6 +405,12 @@ class PhysicalTwinMonitor:
         self._pers_mad = float(data.get("pers_mad", 1.0))
         raw_pp = data.get("pers_p99")
         self._pers_p99 = float(raw_pp) if raw_pp is not None else None
+        self._pers_slow_alpha = float(data.get("pers_slow_alpha", 0.025))
+        raw_psm = data.get("pers_slow_median")
+        self._pers_slow_median = float(raw_psm) if raw_psm is not None else None
+        self._pers_slow_mad = float(data.get("pers_slow_mad", 1.0))
+        raw_psp = data.get("pers_slow_p99")
+        self._pers_slow_p99 = float(raw_psp) if raw_psp is not None else None
         self._res_p99 = float(data["res_p99"])
         self._env_low = data["env_low"]
         self._env_high = data["env_high"]

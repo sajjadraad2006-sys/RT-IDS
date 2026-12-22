@@ -159,3 +159,46 @@ def test_physical_twin_slow_drift_pers_ewma():
     X_slow[40:, 1] += 1.35
     res_slow, _ = twin.score_sequence(X_slow)
     assert float(res_slow[50:].max()) > float(res_ben.max())
+    assert float(res_slow[60:].max()) >= 2.5
+
+
+def test_parse_ot_payload_s7_ctrl_iec104_cip_bacnet_fins():
+    # S7comm classic Request Download (0x1A) & PLC Stop (0x29) -> write/control
+    s7_dl = bytes([0x03, 0x00, 0x00, 0x16, 0x02, 0xF0, 0x80, 0x32, 0x01] + [0] * 8 + [0x1A, 0x00, 0x00, 0x00, 0x00])
+    assert parse_ot_payload(50000, 102, s7_dl) == (0x1A, False, True)
+    s7_stop = bytes([0x03, 0x00, 0x00, 0x16, 0x02, 0xF0, 0x80, 0x32, 0x01] + [0] * 8 + [0x29, 0x00, 0x00, 0x00, 0x00])
+    assert parse_ot_payload(50000, 102, s7_stop) == (0x29, False, True)
+    s7_up = bytes([0x03, 0x00, 0x00, 0x16, 0x02, 0xF0, 0x80, 0x32, 0x01] + [0] * 8 + [0x1D, 0x00, 0x00, 0x00, 0x00])
+    assert parse_ot_payload(50000, 102, s7_up) == (0x1D, True, False)
+
+    # IEC 60870-5-104 (port 2404): General Interrogation (100=read), Single Command (45=write), U-frame STARTDT
+    iec_read = bytes([0x68, 0x0E, 0x00, 0x00, 0x00, 0x00, 100, 0x01, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x14])
+    assert parse_ot_payload(52000, 2404, iec_read) == (100, True, False)
+    iec_write = bytes([0x68, 0x0E, 0x00, 0x00, 0x00, 0x00, 45, 0x01, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01])
+    assert parse_ot_payload(52000, 2404, iec_write) == (45, False, True)
+    iec_u = bytes([0x68, 0x04, 0x07, 0x00, 0x00, 0x00])
+    assert parse_ot_payload(52000, 2404, iec_u) == (0x107, False, False)
+
+    # EtherNet/IP (44818) SendRRData carrying Unconnected Data Item (0x00B2) -> CIP Write Tag (0x4D) & Read Tag (0x4C)
+    cpf_write = struct.pack("<IHH", 0, 0, 2) + struct.pack("<HH", 0x0000, 0) + struct.pack("<HH", 0x00B2, 2) + bytes([0x4D, 0x02])
+    enip_w = struct.pack("<HHII8sI", 0x006F, len(cpf_write), 1, 0, b"\x00" * 8, 0) + cpf_write
+    assert parse_ot_payload(51001, 44818, enip_w) == (0x104D, False, True)
+
+    cpf_conn_r = struct.pack("<IHH", 0, 0, 2) + struct.pack("<HH", 0x00A1, 4) + b"\x01\x02\x03\x04" + struct.pack("<HH", 0x00B1, 4) + bytes([0x01, 0x00, 0xCC, 0x00])
+    enip_r = struct.pack("<HHII8sI", 0x0070, len(cpf_conn_r), 1, 0, b"\x00" * 8, 0) + cpf_conn_r
+    assert parse_ot_payload(51001, 44818, enip_r) == (0x104C, True, False)
+
+    enip_list = struct.pack("<HHII8sI", 0x0063, 0, 0, 0, b"\x00" * 8, 0)
+    assert parse_ot_payload(51001, 44818, enip_list) == (0x0063, True, False)
+
+    # BACnet/IP (47808): ReadProperty (0x0C) & WriteProperty (0x0F)
+    bac_r = bytes([0x81, 0x0A, 0x00, 0x0C, 0x01, 0x04, 0x00, 0x05, 0x01, 0x0C, 0x0C, 0x00])
+    assert parse_ot_payload(47808, 47808, bac_r) == (0x0C, True, False)
+    bac_w = bytes([0x81, 0x0A, 0x00, 0x0C, 0x01, 0x04, 0x00, 0x05, 0x01, 0x0F, 0x0C, 0x00])
+    assert parse_ot_payload(47808, 47808, bac_w) == (0x0F, False, True)
+
+    # Omron FINS/TCP (9600): Memory Area Read (0x0101) & CPU Stop (0x0402)
+    fins_r = b"FINS" + struct.pack(">III", 26, 2, 0) + bytes([0x80, 0, 2, 0, 1, 0, 0, 2, 0, 1]) + struct.pack(">H", 0x0101)
+    assert parse_ot_payload(50000, 9600, fins_r) == (0x0101, True, False)
+    fins_s = b"FINS" + struct.pack(">III", 26, 2, 0) + bytes([0x80, 0, 2, 0, 1, 0, 0, 2, 0, 1]) + struct.pack(">H", 0x0402)
+    assert parse_ot_payload(50000, 9600, fins_s) == (0x0402, False, True)

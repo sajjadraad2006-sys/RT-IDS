@@ -40,8 +40,24 @@ FEATURE_NAMES: list[str] = [
     "down_up_ratio", "flow_bytes_ratio", "active_mean", "idle_mean",
 ]
 
-# ── Track 3 (v4): 14 PCAP-native Temporal, L2 & CPS/OT-ICS features (total 46) ─
-ICS_OT_PORTS: frozenset[int] = frozenset({102, 502, 1883, 4840, 8883, 20000, 44818, 47808})
+# ── Track 3 (v4+): 14 PCAP-native Temporal, L2 & CPS/OT-ICS features (total 46) ─
+ICS_OT_PORTS: frozenset[int] = frozenset({
+    102,    # Siemens S7comm / S7comm-Plus / IEC-61850 MMS
+    502,    # Modbus/TCP
+    1883,   # MQTT
+    2222,   # EtherNet/IP implicit I/O
+    2404,   # IEC 60870-5-104 (substation / power grid SCADA)
+    4840,   # OPC UA
+    8883,   # MQTT over TLS
+    9600,   # Omron FINS
+    20000,  # DNP3
+    34962,  # PROFINET RT data
+    34963,  # PROFINET RT cyclic/alarm
+    34964,  # PROFINET context manager (DCE/RPC)
+    44818,  # EtherNet/IP explicit (CIP)
+    47808,  # BACnet/IP
+    48898,  # Beckhoff TwinCAT ADS
+})
 
 FEATURE_NAMES_V4_EXTRA: list[str] = [
     "transport_proto_code",
